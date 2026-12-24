@@ -1,0 +1,654 @@
+package com.voiceagent.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.TimeUnit
+
+/**
+ * Pure-JVM testable helpers for parsing Gemini API responses, model discovery, and coordinates.
+ */
+object GeminiParsers {
+
+    /**
+     * Extracts a JSONObject from model text, tolerating markdown ```json fences or leading/trailing prose.
+     */
+    fun extractJsonObject(rawText: String): JSONObject? {
+        val cleaned = rawText.trim()
+            .removePrefix("```json")
+            .removePrefix("```JSON")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+
+        // Fast path
+        try {
+            return JSONObject(cleaned)
+        } catch (_: Exception) {
+        }
+
+        // Fallback: extract first balanced {...}
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        if (start >= 0 && end > start) {
+            return try {
+                JSONObject(cleaned.substring(start, end + 1))
+            } catch (_: Exception) {
+                null
+            }
+        }
+        return null
+    }
+
+    /**
+     * Parses a human-friendly error message from a non-2xx Gemini HTTP response.
+     */
+    fun parseApiError(httpCode: Int, responseBody: String): String {
+        val apiMsg = try {
+            JSONObject(responseBody).optJSONObject("error")?.optString("message", "").orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        return when (httpCode) {
+            400 -> if (apiMsg.contains("API key", ignoreCase = true)) {
+                "Invalid Gemini API Key"
+            } else {
+                "API 400: ${apiMsg.ifBlank { "Bad request" }}"
+            }
+            401, 403 -> "API key rejected or region blocked (check API key / VPN). ${apiMsg.take(80)}"
+            404 -> "Model not found (404): ${apiMsg.take(80)}"
+            429 -> "Rate limit / quota exceeded (429). Wait a moment and retry."
+            else -> "API error HTTP $httpCode: ${apiMsg.ifBlank { responseBody.take(100) }}"
+        }
+    }
+
+    /**
+     * Picks the best active general-purpose Flash model from a GET /v1beta/models JSON payload.
+     */
+    fun pickBestFlashModel(listModelsJson: String): String? {
+        val models = try {
+            JSONObject(listModelsJson).optJSONArray("models")
+        } catch (_: Exception) {
+            null
+        } ?: return null
+
+        val candidates = mutableListOf<String>()
+        for (i in 0 until models.length()) {
+            val m = models.optJSONObject(i) ?: continue
+            val methods = m.optJSONArray("supportedGenerationMethods") ?: continue
+            var supportsGenerate = false
+            for (j in 0 until methods.length()) {
+                if (methods.optString(j) == "generateContent") {
+                    supportsGenerate = true
+                    break
+                }
+            }
+            if (!supportsGenerate) continue
+
+            val name = m.optString("name", "").removePrefix("models/").trim()
+            if (name.isEmpty()) continue
+            val lower = name.lowercase()
+            if (!lower.contains("gemini") || !lower.contains("flash")) continue
+            if (lower.contains("tts") || lower.contains("live") || lower.contains("image") ||
+                lower.contains("embedding") || lower.contains("audio-only") || lower.contains("thinking-exp")
+            ) {
+                continue
+            }
+            candidates.add(name)
+        }
+
+        if (candidates.isEmpty()) return null
+
+        // Prefer rolling latest alias if present
+        candidates.firstOrNull { it == "gemini-flash-latest" }?.let { return it }
+
+        // Otherwise sort by version number descending, preferring non-lite and non-preview
+        return candidates.maxWithOrNull(compareBy<String>(
+            { extractMajorMinor(it).first },
+            { extractMajorMinor(it).second },
+            { if (it.contains("lite")) 0 else 1 },
+            { if (it.contains("preview") || it.contains("exp")) 0 else 1 }
+        ))
+    }
+
+    private fun extractMajorMinor(modelId: String): Pair<Int, Int> {
+        val match = Regex("gemini-(\\d+)(?:\\.(\\d+))?").find(modelId.lowercase())
+        val major = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val minor = match?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+        return Pair(major, minor)
+    }
+
+    /**
+     * Converts normalized [0..1000] coordinates (or direct pixel coordinates) into safe screen pixels.
+     */
+    fun normalizedToPixel(norm: Double, screenDim: Int): Float {
+        return ((norm.coerceIn(0.0, 1000.0) / 1000.0) * screenDim).toFloat()
+            .coerceIn(2f, (screenDim - 2).toFloat())
+    }
+}
+
+class AgentBrain(
+    private val context: Context,
+    private val onStatusUpdate: (String) -> Unit,
+    private val onSpeak: (String) -> Unit = {}
+) {
+    companion object {
+        private const val TAG = "AgentBrain"
+        private const val MAX_STEPS = 18
+        private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+    }
+
+    private val prefs = PrefsManager(context)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var activeJob: Job? = null
+
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(35, TimeUnit.SECONDS)
+        .build()
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun isRunning(): Boolean = activeJob?.isActive == true
+
+    fun cancelCurrentTask() {
+        activeJob?.cancel()
+        activeJob = null
+        postStatus("Stopped")
+    }
+
+    /**
+     * Tests the saved API key and auto-detects the best active Gemini Flash model.
+     */
+    suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
+        val apiKey = prefs.apiKey
+        if (apiKey.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Please enter and save your Gemini API Key first."))
+        }
+
+        // Try current model first; if 404, auto-discover via ListModels
+        val currentModel = prefs.modelName
+        val testPayload = JSONObject().apply {
+            put("contents", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("parts", JSONArray().apply {
+                        put(JSONObject().put("text", "Reply with ONLY the word OK"))
+                    })
+                })
+            })
+        }
+
+        val firstTry = callGenerateContentRaw(apiKey, currentModel, testPayload)
+        if (firstTry.isSuccess) {
+            return@withContext Result.success("Connected! Active model: $currentModel")
+        }
+
+        val errMsg = firstTry.exceptionOrNull()?.message.orEmpty()
+        if (errMsg.contains("404") || errMsg.contains("not found", ignoreCase = true)) {
+            val discovered = discoverBestFlashModel(apiKey)
+            if (discovered != null) {
+                prefs.modelName = discovered
+                val secondTry = callGenerateContentRaw(apiKey, discovered, testPayload)
+                if (secondTry.isSuccess) {
+                    return@withContext Result.success("Connected! Auto-selected model: $discovered")
+                }
+                return@withContext Result.failure(secondTry.exceptionOrNull()!!)
+            }
+        }
+        return@withContext Result.failure(firstTry.exceptionOrNull() ?: IllegalStateException("Connection failed"))
+    }
+
+    /**
+     * Sends recorded WAV audio to Gemini to accurately transcribe Persian / English / mixed voice commands.
+     */
+    suspend fun transcribeAudio(wavBytes: ByteArray): Result<String> = withContext(Dispatchers.IO) {
+        val apiKey = prefs.apiKey
+        if (apiKey.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Gemini API Key is empty. Open Voice Agent AI to set it."))
+        }
+
+        val base64Audio = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
+        val prompt = """
+Listen carefully to the user's voice command for controlling an Android phone.
+The user may speak Persian (Farsi), English, or a mix of both (Finglish / English app names in Persian sentences).
+Transcribe the exact command cleanly in the language spoken.
+Output ONLY a JSON object:
+{"transcript": "the exact spoken command", "has_speech": true}
+If there is only silence or background noise with no clear command, output:
+{"transcript": "", "has_speech": false}
+        """.trimIndent()
+
+        val payload = JSONObject().apply {
+            put("contents", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("parts", JSONArray().apply {
+                        put(JSONObject().put("text", prompt))
+                        put(JSONObject().apply {
+                            put("inlineData", JSONObject().apply {
+                                put("mimeType", "audio/wav")
+                                put("data", base64Audio)
+                            })
+                        })
+                    })
+                })
+            })
+            put("generationConfig", JSONObject().apply {
+                put("temperature", 0.0)
+                put("responseMimeType", "application/json")
+            })
+        }
+
+        val res = callGenerateContentWithFallback(apiKey, payload)
+        res.mapCatching { text ->
+            val json = GeminiParsers.extractJsonObject(text)
+            val hasSpeech = json?.optBoolean("has_speech", true) ?: true
+            val transcript = json?.optString("transcript", "")?.trim().orEmpty()
+            if (!hasSpeech || transcript.isBlank()) {
+                throw IllegalStateException("Could not hear a clear command. Try again.")
+            }
+            transcript
+        }
+    }
+
+    fun executeGoal(userGoal: String) {
+        val apiKey = prefs.apiKey
+        if (apiKey.isBlank()) {
+            postStatus("Error: API Key is empty. Open Voice Agent AI to set it.")
+            return
+        }
+
+        val service = VoiceAgentAccessibilityService.instance
+        if (service == null) {
+            postStatus("Error: Accessibility Service is OFF. Enable it in Settings.")
+            return
+        }
+
+        // Cancel any previous running task before starting a new one
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            try {
+                runAgentLoop(apiKey, service, userGoal)
+            } catch (_: CancellationException) {
+                postStatus("Stopped")
+            } catch (e: Exception) {
+                Log.e(TAG, "Agent loop crashed", e)
+                postStatus("Error: ${e.message ?: "Unexpected failure"}")
+            }
+        }
+    }
+
+    private suspend fun runAgentLoop(
+        apiKey: String,
+        service: VoiceAgentAccessibilityService,
+        userGoal: String
+    ) {
+        postStatus("Goal: $userGoal")
+        val stepHistory = mutableListOf<String>()
+
+        for (step in 1..MAX_STEPS) {
+            postStatus("Step $step: Reading screen...")
+            val screenDump = service.captureCurrentScreen()
+
+            // Auto-capture screenshot when accessibility tree has almost no interactive nodes
+            // (e.g., Flutter, games, Canvas, WebViews, or camera)
+            var autoBitmap: Bitmap? = null
+            if (screenDump.interactiveCount <= 2) {
+                autoBitmap = service.captureScreenshotSuspend()
+            }
+
+            postStatus("Step $step: Thinking...")
+            val decisionResult = queryGeminiDecision(
+                apiKey = apiKey,
+                goal = userGoal,
+                screenDump = screenDump,
+                history = stepHistory,
+                screenshot = autoBitmap
+            )
+            autoBitmap?.recycle()
+
+            if (decisionResult.isFailure) {
+                val err = decisionResult.exceptionOrNull()?.message ?: "AI request failed"
+                postStatus("Error: $err")
+                break
+            }
+
+            val decision = decisionResult.getOrNull()
+            if (decision == null) {
+                postStatus("Error: AI returned unreadable response")
+                break
+            }
+
+            val thought = decision.optString("thought", "").trim()
+            val action = decision.optString("action", "done").trim().lowercase()
+            val reply = decision.optString("reply", "").trim()
+            Log.d(TAG, "Step $step [$action]: $thought")
+
+            if (action == "done") {
+                val doneMsg = reply.ifBlank { thought.ifBlank { "Done!" } }
+                postStatus("Done: $doneMsg")
+                if (reply.isNotBlank()) {
+                    mainHandler.post { onSpeak(reply) }
+                }
+                break
+            }
+
+            if (action == "speak") {
+                val msg = reply.ifBlank { decision.optString("text", thought) }
+                postStatus("Done: $msg")
+                if (msg.isNotBlank()) {
+                    mainHandler.post { onSpeak(msg) }
+                }
+                break
+            }
+
+            postStatus("Step $step: ${thought.ifBlank { action }}")
+
+            val ok = executeAction(service, action, decision, screenDump, apiKey, userGoal, stepHistory)
+            val resultTag = if (ok) "OK" else "FAILED"
+            stepHistory.add("Step $step: action=$action ($resultTag) - $thought")
+
+            // Give UI time to settle after action
+            val settleDelay = when (action) {
+                "launch_app", "open_url", "open_settings", "dial" -> 1800L
+                "wait" -> decision.optLong("ms", 1500L).coerceIn(500L, 4000L)
+                else -> 1100L
+            }
+            delay(settleDelay)
+        }
+    }
+
+    private suspend fun executeAction(
+        service: VoiceAgentAccessibilityService,
+        action: String,
+        decision: JSONObject,
+        screenDump: ScreenDump,
+        apiKey: String,
+        userGoal: String,
+        stepHistory: List<String>
+    ): Boolean {
+        return when (action) {
+            "click" -> {
+                val targetId = decision.optInt("target_id", -1)
+                if (targetId >= 0) {
+                    service.clickNode(targetId)
+                } else {
+                    val x = decision.optDouble("x", -1.0)
+                    val y = decision.optDouble("y", -1.0)
+                    if (x >= 0 && y >= 0) {
+                        // Support normalized 0..1000 if <= 1000 and marked normalized, else pixel
+                        val isNorm = decision.optBoolean("normalized", false)
+                        val px = if (isNorm) GeminiParsers.normalizedToPixel(x, screenDump.screenWidth) else x.toFloat()
+                        val py = if (isNorm) GeminiParsers.normalizedToPixel(y, screenDump.screenHeight) else y.toFloat()
+                        service.clickCoordinates(px, py)
+                    } else false
+                }
+            }
+            "long_click" -> {
+                val targetId = decision.optInt("target_id", -1)
+                if (targetId >= 0) service.longClickNode(targetId) else false
+            }
+            "type" -> {
+                val targetId = decision.optInt("target_id", -1)
+                val text = decision.optString("text", "")
+                if (text.isNotEmpty()) service.typeText(targetId, text, pressEnter = false) else false
+            }
+            "type_and_enter" -> {
+                val targetId = decision.optInt("target_id", -1)
+                val text = decision.optString("text", "")
+                if (text.isNotEmpty()) service.typeText(targetId, text, pressEnter = true) else false
+            }
+            "launch_app" -> {
+                val appName = decision.optString("app_name", "")
+                if (appName.isNotEmpty()) service.launchAppByName(appName) else false
+            }
+            "open_url" -> {
+                val url = decision.optString("url", decision.optString("text", ""))
+                if (url.isNotEmpty()) service.openUrl(url) else false
+            }
+            "dial" -> {
+                val number = decision.optString("phone", decision.optString("text", ""))
+                if (number.isNotEmpty()) service.openDialer(number) else false
+            }
+            "open_settings" -> {
+                val section = decision.optString("section", "")
+                service.openSystemSettings(section)
+            }
+            "back" -> service.performBack()
+            "home" -> service.performHome()
+            "recents" -> service.performRecents()
+            "notifications" -> service.openNotifications()
+            "scroll_down" -> service.scroll(forward = true)
+            "scroll_up" -> service.scroll(forward = false)
+            "swipe" -> {
+                val x1 = GeminiParsers.normalizedToPixel(decision.optDouble("x1", 500.0), screenDump.screenWidth)
+                val y1 = GeminiParsers.normalizedToPixel(decision.optDouble("y1", 700.0), screenDump.screenHeight)
+                val x2 = GeminiParsers.normalizedToPixel(decision.optDouble("x2", 500.0), screenDump.screenWidth)
+                val y2 = GeminiParsers.normalizedToPixel(decision.optDouble("y2", 300.0), screenDump.screenHeight)
+                service.swipe(x1, y1, x2, y2)
+            }
+            "wait" -> true
+            "screenshot" -> {
+                val bmp = service.captureScreenshotSuspend() ?: return false
+                try {
+                    val visRes = queryGeminiDecision(apiKey, userGoal, screenDump, stepHistory, bmp)
+                    val vDec = visRes.getOrNull() ?: return false
+                    val vx = vDec.optDouble("x", -1.0)
+                    val vy = vDec.optDouble("y", -1.0)
+                    if (vx >= 0 && vy >= 0) {
+                        val px = GeminiParsers.normalizedToPixel(vx, screenDump.screenWidth)
+                        val py = GeminiParsers.normalizedToPixel(vy, screenDump.screenHeight)
+                        service.clickCoordinates(px, py)
+                    } else {
+                        val tid = vDec.optInt("target_id", -1)
+                        if (tid >= 0) service.clickNode(tid) else false
+                    }
+                } finally {
+                    bmp.recycle()
+                }
+            }
+            else -> false
+        }
+    }
+
+    private suspend fun queryGeminiDecision(
+        apiKey: String,
+        goal: String,
+        screenDump: ScreenDump,
+        history: List<String>,
+        screenshot: Bitmap?
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val systemPrompt = """
+You are an autonomous Android smartphone voice agent.
+User Goal: "$goal"
+The user may speak Persian (Farsi), English, or mixed Finglish. Always understand the intent accurately and respond in the user's language inside "reply".
+
+Current Foreground App Package: "${screenDump.packageName.ifBlank { "unknown" }}"
+Screen Size: ${screenDump.screenWidth}x${screenDump.screenHeight}
+
+Available actions (return STRICT JSON object ONLY):
+- {"thought":"...","action":"launch_app","app_name":"WhatsApp"}
+- {"thought":"...","action":"click","target_id":5}
+- {"thought":"...","action":"click","x":500,"y":600,"normalized":true}  (0..1000 coordinates when clicking visually on screenshot)
+- {"thought":"...","action":"long_click","target_id":5}
+- {"thought":"...","action":"type","target_id":3,"text":"Hello"}
+- {"thought":"...","action":"type_and_enter","target_id":3,"text":"search query"}
+- {"thought":"...","action":"scroll_down"}
+- {"thought":"...","action":"scroll_up"}
+- {"thought":"...","action":"swipe","x1":800,"y1":500,"x2":200,"y2":500}  (0..1000 coords)
+- {"thought":"...","action":"open_url","url":"https://..."}
+- {"thought":"...","action":"dial","phone":"+98912..."}
+- {"thought":"...","action":"open_settings","section":"wifi|bluetooth|display|sound|battery|airplane|"}
+- {"thought":"...","action":"back" | "home" | "recents" | "notifications" | "wait" | "screenshot"}
+- {"thought":"...","action":"done","reply":"Short confirmation in user's language"}
+- {"thought":"...","action":"speak","reply":"Direct answer if the user only asked a question (no phone clicks needed)"}
+
+Rules:
+1. If the user just asks a general knowledge question or asks what is on screen, answer using "speak".
+2. If you need to open an app that isn't currently on screen, use "launch_app" directly instead of hunting through the home screen.
+3. If an action previously FAILED, try a different approach (e.g. screenshot, scroll, or different target).
+4. Never get stuck in a loop; once the user's goal is achieved, immediately return "done" with a short "reply".
+        """.trimIndent()
+
+        val historyText = if (history.isEmpty()) "None" else history.takeLast(8).joinToString("\n")
+        val promptContent = "Past Actions:\n$historyText\n\nVisible Screen Nodes:\n${screenDump.summaryJson}\n\nDecide the SINGLE next action as JSON:"
+
+        val parts = JSONArray().apply {
+            put(JSONObject().put("text", "$systemPrompt\n\n$promptContent"))
+            if (screenshot != null) {
+                val scaled = scaleBitmapForVision(screenshot, 720)
+                val bos = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 65, bos)
+                if (scaled !== screenshot) scaled.recycle()
+                val b64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+                put(JSONObject().apply {
+                    put("inlineData", JSONObject().apply {
+                        put("mimeType", "image/jpeg")
+                        put("data", b64)
+                    })
+                })
+            }
+        }
+
+        val payload = JSONObject().apply {
+            put("contents", JSONArray().apply {
+                put(JSONObject().apply { put("parts", parts) })
+            })
+            put("generationConfig", JSONObject().apply {
+                put("temperature", 0.1)
+                put("responseMimeType", "application/json")
+            })
+        }
+
+        callGenerateContentWithFallback(apiKey, payload).mapCatching { text ->
+            GeminiParsers.extractJsonObject(text)
+                ?: throw IllegalStateException("AI returned invalid JSON")
+        }
+    }
+
+    private suspend fun callGenerateContentWithFallback(
+        apiKey: String,
+        payload: JSONObject
+    ): Result<String> {
+        val currentModel = prefs.modelName
+        val first = callGenerateContentRaw(apiKey, currentModel, payload)
+        if (first.isSuccess) return first
+
+        val errMsg = first.exceptionOrNull()?.message.orEmpty()
+        if (errMsg.contains("404") || errMsg.contains("not found", ignoreCase = true)) {
+            val discovered = discoverBestFlashModel(apiKey)
+            if (discovered != null && discovered != currentModel) {
+                Log.i(TAG, "Auto-switched Gemini model from $currentModel to $discovered")
+                AgentLogStore.add("Auto-switched model -> $discovered")
+                prefs.modelName = discovered
+                return callGenerateContentRaw(apiKey, discovered, payload)
+            }
+        }
+        return first
+    }
+
+    private fun callGenerateContentRaw(
+        apiKey: String,
+        model: String,
+        payload: JSONObject
+    ): Result<String> {
+        return try {
+            val url = "$BASE_URL/models/$model:generateContent?key=$apiKey"
+            val request = Request.Builder()
+                .url(url)
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val resStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val friendly = GeminiParsers.parseApiError(response.code, resStr)
+                    Log.e(TAG, "Gemini HTTP ${response.code}: $friendly")
+                    return Result.failure(IllegalStateException(friendly))
+                }
+
+                val root = JSONObject(resStr)
+                val candidates = root.optJSONArray("candidates")
+                if (candidates == null || candidates.length() == 0) {
+                    val blockReason = root.optJSONObject("promptFeedback")?.optString("blockReason", "").orEmpty()
+                    return Result.failure(
+                        IllegalStateException("AI returned no candidates${if (blockReason.isNotBlank()) " ($blockReason)" else ""}")
+                    )
+                }
+
+                val parts = candidates.getJSONObject(0)
+                    .optJSONObject("content")
+                    ?.optJSONArray("parts")
+                val text = buildString {
+                    if (parts != null) {
+                        for (i in 0 until parts.length()) {
+                            append(parts.optJSONObject(i)?.optString("text", "").orEmpty())
+                        }
+                    }
+                }.trim()
+
+                if (text.isEmpty()) {
+                    Result.failure(IllegalStateException("AI returned empty text"))
+                } else {
+                    Result.success(text)
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Gemini request error", e)
+            Result.failure(IllegalStateException("Network error: ${e.message ?: "check internet/VPN"}"))
+        }
+    }
+
+    private fun discoverBestFlashModel(apiKey: String): String? {
+        return try {
+            val req = Request.Builder()
+                .url("$BASE_URL/models?key=$apiKey")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return null
+                GeminiParsers.pickBestFlashModel(res.body?.string().orEmpty())
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "discoverBestFlashModel failed", e)
+            null
+        }
+    }
+
+    private fun scaleBitmapForVision(src: Bitmap, maxDim: Int): Bitmap {
+        val w = src.width
+        val h = src.height
+        val longest = maxOf(w, h)
+        if (longest <= maxDim) return src
+        val ratio = maxDim.toFloat() / longest.toFloat()
+        return Bitmap.createScaledBitmap(
+            src,
+            (w * ratio).toInt().coerceAtLeast(1),
+            (h * ratio).toInt().coerceAtLeast(1),
+            true
+        )
+    }
+
+    private fun postStatus(msg: String) {
+        AgentLogStore.add(msg)
+        mainHandler.post { onStatusUpdate(msg) }
+    }
+}

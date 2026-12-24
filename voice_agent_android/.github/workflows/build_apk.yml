@@ -1,0 +1,69 @@
+name: Build VoiceAgent APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Set up JDK 17
+      uses: actions/setup-java@v4
+      with:
+        java-version: '17'
+        distribution: 'temurin'
+
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v3
+      with:
+        gradle-version: '8.7'
+
+    - name: Restore Permanent Signing Keystore
+      env:
+        KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      run: |
+        if [ -n "$KEYSTORE_BASE64" ]; then
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/voiceagent-signing.p12"
+          echo "VOICEAGENT_KEYSTORE_PATH=$RUNNER_TEMP/voiceagent-signing.p12" >> "$GITHUB_ENV"
+          echo "Permanent keystore restored."
+        else
+          echo "Warning: KEYSTORE_BASE64 not set; falling back to ephemeral debug key."
+        fi
+
+    - name: Run Unit Tests & Build Signed APK
+      env:
+        KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      run: gradle testDebugUnitTest assembleDebug
+
+    - name: Extract App Version
+      id: app_ver
+      run: |
+        VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+        echo "version=$VER" >> "$GITHUB_OUTPUT"
+        cp app/build/outputs/apk/debug/app-debug.apk "VoiceAgent-v${VER}.apk"
+
+    - name: Upload APK Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: VoiceAgent-Signed-APK
+        path: VoiceAgent-v*.apk
+
+    - name: Publish GitHub Release
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: v${{ steps.app_ver.outputs.version }}
+        name: Voice Agent AI v${{ steps.app_ver.outputs.version }}
+        body: "Signed with permanent Voice Agent keystore. All future updates install smoothly right inside the app without package conflict errors."
+        files: VoiceAgent-v${{ steps.app_ver.outputs.version }}.apk
+        make_latest: "true"

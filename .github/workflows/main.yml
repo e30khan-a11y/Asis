@@ -1,9 +1,12 @@
-name: Build Android APK
+name: Build VoiceAgent APK
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -22,16 +25,51 @@ jobs:
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v3
       with:
-        gradle-version: '8.4'
+        gradle-version: '8.7'
 
-    - name: Build Debug APK
+    - name: Restore Permanent Signing Keystore
+      env:
+        KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      run: |
+        if [ -n "$KEYSTORE_BASE64" ]; then
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/voiceagent-signing.p12"
+          echo "VOICEAGENT_KEYSTORE_PATH=$RUNNER_TEMP/voiceagent-signing.p12" >> "$GITHUB_ENV"
+          keytool -list -keystore "$RUNNER_TEMP/voiceagent-signing.p12" -storetype PKCS12 -storepass "$KEYSTORE_PASSWORD" | head -n 10
+          echo "Permanent keystore restored and verified."
+        else
+          echo "ERROR: KEYSTORE_BASE64 secret is missing!"
+          exit 1
+        fi
+
+    - name: Run Unit Tests & Build Signed APK
+      working-directory: voice_agent_android
+      env:
+        KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      run: gradle testDebugUnitTest assembleDebug
+
+    - name: Extract App Version & Verify Signature
+      id: app_ver
       working-directory: voice_agent_android
       run: |
-        gradle clean assembleDebug
-        mv app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/VoiceAgent_v2_ENGLISH.apk
+        VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+        echo "version=$VER" >> "$GITHUB_OUTPUT"
+        cp app/build/outputs/apk/debug/app-debug.apk "../VoiceAgent-v${VER}.apk"
+        keytool -printcert -jarfile "../VoiceAgent-v${VER}.apk" | head -n 8
 
     - name: Upload APK Artifact
       uses: actions/upload-artifact@v4
       with:
-        name: VoiceAgent-v2-ENGLISH-NEW
-        path: voice_agent_android/app/build/outputs/apk/debug/VoiceAgent_v2_ENGLISH.apk
+        name: VoiceAgent-v${{ steps.app_ver.outputs.version }}-APK
+        path: VoiceAgent-v${{ steps.app_ver.outputs.version }}.apk
+
+    - name: Publish GitHub Release
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: v${{ steps.app_ver.outputs.version }}
+        name: Voice Agent AI v${{ steps.app_ver.outputs.version }}
+        body: "v${{ steps.app_ver.outputs.version }} - Fixed Accessibility (removed Touch Exploration lock), upgraded to Gemini Direct Voice + auto-discovering active Gemini Flash model, live floating status pill, and permanent signing key for error-free in-app updates!"
+        files: VoiceAgent-v${{ steps.app_ver.outputs.version }}.apk
+        make_latest: "true"
