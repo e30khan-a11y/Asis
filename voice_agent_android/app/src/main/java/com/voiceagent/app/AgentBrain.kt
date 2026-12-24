@@ -159,6 +159,26 @@ object GeminiParsers {
     }
 }
 
+/**
+ * Pure-JVM matcher for instant zero-API local commands (Persian + English).
+ */
+object LocalCommandMatcher {
+    fun matchAction(rawCommand: String): String? {
+        val cmd = rawCommand.trim().lowercase()
+            .replace(Regex("[.!؟?،,]"), "")
+            .replace(Regex("\\s+"), " ")
+        return when (cmd) {
+            "home", "go home", "هوم", "برو خانه", "صفحه اصلی", "برو صفحه اصلی" -> "home"
+            "back", "go back", "برگرد", "عقب", "بک" -> "back"
+            "recents", "recent apps", "برنامه های اخیر", "برنامه‌های اخیر" -> "recents"
+            "notifications", "open notifications", "اعلان ها", "اعلان‌ها", "نوتیفیکیشن" -> "notifications"
+            "scroll down", "برو پایین", "اسکرول پایین", "بیا پایین" -> "scroll_down"
+            "scroll up", "برو بالا", "اسکرول بالا" -> "scroll_up"
+            else -> null
+        }
+    }
+}
+
 class AgentBrain(
     private val context: Context,
     private val onStatusUpdate: (String) -> Unit,
@@ -175,9 +195,9 @@ class AgentBrain(
     private var activeJob: Job? = null
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .writeTimeout(35, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -301,16 +321,61 @@ If there is only silence or background noise with no clear command, output:
         }
     }
 
-    fun executeGoal(userGoal: String) {
+    /**
+     * Single-shot voice execution: sends WAV audio + current screen nodes together in Step 1.
+     * Cuts latency ~2x and halves Gemini API quota usage compared to transcribing in a separate call.
+     */
+    fun executeAudioGoal(wavBytes: ByteArray) {
         val apiKey = prefs.apiKey
         if (apiKey.isBlank()) {
             postStatus("Error: API Key is empty. Open Voice Agent AI to set it.")
             return
         }
-
         val service = VoiceAgentAccessibilityService.instance
         if (service == null) {
             postStatus("Error: Accessibility Service is OFF. Enable it in Settings.")
+            return
+        }
+
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            try {
+                runAgentLoop(apiKey, service, initialGoal = "", initialAudioWav = wavBytes)
+            } catch (_: CancellationException) {
+                postStatus("Stopped")
+            } catch (e: Exception) {
+                Log.e(TAG, "Audio agent loop crashed", e)
+                postStatus("Error: ${e.message ?: "Unexpected failure"}")
+            }
+        }
+    }
+
+    fun executeGoal(userGoal: String) {
+        val apiKey = prefs.apiKey
+        val service = VoiceAgentAccessibilityService.instance
+        if (service == null) {
+            postStatus("Error: Accessibility Service is OFF. Enable it in Settings.")
+            return
+        }
+
+        // Instant zero-API execution for simple navigation commands
+        val instantAction = LocalCommandMatcher.matchAction(userGoal)
+        if (instantAction != null) {
+            val ok = when (instantAction) {
+                "home" -> service.performHome()
+                "back" -> service.performBack()
+                "recents" -> service.performRecents()
+                "notifications" -> service.openNotifications()
+                "scroll_down" -> service.scroll(forward = true)
+                "scroll_up" -> service.scroll(forward = false)
+                else -> false
+            }
+            postStatus(if (ok) "Done: $instantAction" else "Error: Could not perform $instantAction")
+            return
+        }
+
+        if (apiKey.isBlank()) {
+            postStatus("Error: API Key is empty. Open Voice Agent AI to set it.")
             return
         }
 
@@ -318,7 +383,7 @@ If there is only silence or background noise with no clear command, output:
         activeJob?.cancel()
         activeJob = scope.launch {
             try {
-                runAgentLoop(apiKey, service, userGoal)
+                runAgentLoop(apiKey, service, initialGoal = userGoal, initialAudioWav = null)
             } catch (_: CancellationException) {
                 postStatus("Stopped")
             } catch (e: Exception) {
@@ -331,30 +396,41 @@ If there is only silence or background noise with no clear command, output:
     private suspend fun runAgentLoop(
         apiKey: String,
         service: VoiceAgentAccessibilityService,
-        userGoal: String
+        initialGoal: String,
+        initialAudioWav: ByteArray?
     ) {
-        postStatus("Goal: $userGoal")
+        var resolvedGoal = initialGoal
+        var pendingAudio = initialAudioWav
+        if (resolvedGoal.isNotBlank()) {
+            postStatus("Goal: $resolvedGoal")
+        } else {
+            postStatus("Understanding & acting...")
+        }
         val stepHistory = mutableListOf<String>()
 
         for (step in 1..MAX_STEPS) {
-            postStatus("Step $step: Reading screen...")
             val screenDump = service.captureCurrentScreen()
 
             // Auto-capture screenshot when accessibility tree has almost no interactive nodes
-            // (e.g., Flutter, games, Canvas, WebViews, or camera)
             var autoBitmap: Bitmap? = null
             if (screenDump.interactiveCount <= 2) {
                 autoBitmap = service.captureScreenshotSuspend()
             }
 
-            postStatus("Step $step: Thinking...")
+            if (step > 1) {
+                postStatus("Step $step: Thinking...")
+            }
+
             val decisionResult = queryGeminiDecision(
                 apiKey = apiKey,
-                goal = userGoal,
+                goal = resolvedGoal,
                 screenDump = screenDump,
                 history = stepHistory,
-                screenshot = autoBitmap
+                screenshot = autoBitmap,
+                audioWav = pendingAudio
             )
+            // Audio is only needed on the first round-trip
+            pendingAudio = null
             autoBitmap?.recycle()
 
             if (decisionResult.isFailure) {
@@ -367,6 +443,17 @@ If there is only silence or background noise with no clear command, output:
             if (decision == null) {
                 postStatus("Error: AI returned unreadable response")
                 break
+            }
+
+            // Capture transcript returned by single-shot audio+screen call
+            if (resolvedGoal.isBlank()) {
+                val heard = decision.optString("transcript", "").trim()
+                if (heard.isNotEmpty()) {
+                    resolvedGoal = heard
+                    AgentLogStore.add("Heard: $heard")
+                } else {
+                    resolvedGoal = "Voice command"
+                }
             }
 
             val thought = decision.optString("thought", "").trim()
@@ -394,15 +481,15 @@ If there is only silence or background noise with no clear command, output:
 
             postStatus("Step $step: ${thought.ifBlank { action }}")
 
-            val ok = executeAction(service, action, decision, screenDump, apiKey, userGoal, stepHistory)
+            val ok = executeAction(service, action, decision, screenDump, apiKey, resolvedGoal, stepHistory)
             val resultTag = if (ok) "OK" else "FAILED"
             stepHistory.add("Step $step: action=$action ($resultTag) - $thought")
 
-            // Give UI time to settle after action
+            // Snappier settle delays between steps
             val settleDelay = when (action) {
-                "launch_app", "open_url", "open_settings", "dial" -> 1800L
-                "wait" -> decision.optLong("ms", 1500L).coerceIn(500L, 4000L)
-                else -> 1100L
+                "launch_app", "open_url", "open_settings", "dial" -> 1150L
+                "wait" -> decision.optLong("ms", 1000L).coerceIn(400L, 3500L)
+                else -> 650L
             }
             delay(settleDelay)
         }
@@ -506,45 +593,57 @@ If there is only silence or background noise with no clear command, output:
         goal: String,
         screenDump: ScreenDump,
         history: List<String>,
-        screenshot: Bitmap?
+        screenshot: Bitmap?,
+        audioWav: ByteArray? = null
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val goalLine = if (audioWav != null) {
+            """User Goal: Listen to the attached voice audio command (Persian/Farsi, English, or mixed Finglish). Include "transcript" in your JSON."""
+        } else {
+            """User Goal: "$goal""""
+        }
         val systemPrompt = """
 You are an autonomous Android smartphone voice agent.
-User Goal: "$goal"
-The user may speak Persian (Farsi), English, or mixed Finglish. Always understand the intent accurately and respond in the user's language inside "reply".
+$goalLine
+Always understand Persian/English intent accurately and respond in the user's language inside "reply".
 
-Current Foreground App Package: "${screenDump.packageName.ifBlank { "unknown" }}"
-Screen Size: ${screenDump.screenWidth}x${screenDump.screenHeight}
+Foreground App: "${screenDump.packageName.ifBlank { "unknown" }}" | Screen: ${screenDump.screenWidth}x${screenDump.screenHeight}
 
-Available actions (return STRICT JSON object ONLY):
+Actions (STRICT JSON ONLY):
 - {"thought":"...","action":"launch_app","app_name":"WhatsApp"}
 - {"thought":"...","action":"click","target_id":5}
-- {"thought":"...","action":"click","x":500,"y":600,"normalized":true}  (0..1000 coordinates when clicking visually on screenshot)
+- {"thought":"...","action":"click","x":500,"y":600,"normalized":true}
 - {"thought":"...","action":"long_click","target_id":5}
 - {"thought":"...","action":"type","target_id":3,"text":"Hello"}
-- {"thought":"...","action":"type_and_enter","target_id":3,"text":"search query"}
-- {"thought":"...","action":"scroll_down"}
-- {"thought":"...","action":"scroll_up"}
-- {"thought":"...","action":"swipe","x1":800,"y1":500,"x2":200,"y2":500}  (0..1000 coords)
+- {"thought":"...","action":"type_and_enter","target_id":3,"text":"query"}
+- {"thought":"...","action":"scroll_down" | "scroll_up" | "back" | "home" | "recents" | "notifications" | "wait" | "screenshot"}
+- {"thought":"...","action":"swipe","x1":800,"y1":500,"x2":200,"y2":500}
 - {"thought":"...","action":"open_url","url":"https://..."}
 - {"thought":"...","action":"dial","phone":"+98912..."}
 - {"thought":"...","action":"open_settings","section":"wifi|bluetooth|display|sound|battery|airplane|"}
-- {"thought":"...","action":"back" | "home" | "recents" | "notifications" | "wait" | "screenshot"}
-- {"thought":"...","action":"done","reply":"Short confirmation in user's language"}
-- {"thought":"...","action":"speak","reply":"Direct answer if the user only asked a question (no phone clicks needed)"}
+- {"thought":"...","action":"done","reply":"Short confirmation"}
+- {"thought":"...","action":"speak","reply":"Direct answer to a question"}
 
 Rules:
-1. If the user just asks a general knowledge question or asks what is on screen, answer using "speak".
-2. If you need to open an app that isn't currently on screen, use "launch_app" directly instead of hunting through the home screen.
-3. If an action previously FAILED, try a different approach (e.g. screenshot, scroll, or different target).
-4. Never get stuck in a loop; once the user's goal is achieved, immediately return "done" with a short "reply".
+1. If audio is attached and only silence/noise is heard, return {"transcript":"","action":"done","reply":"No clear command heard"}.
+2. If you need an app not on screen, use "launch_app" directly.
+3. If an action previously FAILED, try another approach (screenshot, scroll, or different target).
+4. Once the goal is done, immediately return "done".
         """.trimIndent()
 
-        val historyText = if (history.isEmpty()) "None" else history.takeLast(8).joinToString("\n")
-        val promptContent = "Past Actions:\n$historyText\n\nVisible Screen Nodes:\n${screenDump.summaryJson}\n\nDecide the SINGLE next action as JSON:"
+        val historyText = if (history.isEmpty()) "None" else history.takeLast(6).joinToString("\n")
+        val promptContent = "Past Actions:\n$historyText\n\nScreen Nodes:\n${screenDump.summaryJson}\n\nNext JSON action:"
 
         val parts = JSONArray().apply {
             put(JSONObject().put("text", "$systemPrompt\n\n$promptContent"))
+            if (audioWav != null) {
+                val b64Audio = Base64.encodeToString(audioWav, Base64.NO_WRAP)
+                put(JSONObject().apply {
+                    put("inlineData", JSONObject().apply {
+                        put("mimeType", "audio/wav")
+                        put("data", b64Audio)
+                    })
+                })
+            }
             if (screenshot != null) {
                 val scaled = scaleBitmapForVision(screenshot, 720)
                 val bos = ByteArrayOutputStream()
@@ -606,13 +705,13 @@ Rules:
         val candidates = (liveModels + builtInFallbacks)
             .distinct()
             .filter { it != currentModel }
-            .take(6)
+            .take(4)
 
         var lastError = first.errorMessage ?: "Model overloaded (HTTP ${first.httpCode})"
 
         // Try alternative models right away so user doesn't wait when one model is overloaded (503)
         for (candidate in candidates) {
-            delay(350L)
+            delay(150L)
             val attempt = callGenerateContentRaw(apiKey, candidate, payload)
             if (attempt.isSuccess) {
                 Log.i(TAG, "Auto-switched Gemini model from $currentModel (HTTP ${first.httpCode}) to $candidate")
@@ -626,9 +725,9 @@ Rules:
             }
         }
 
-        // Final backoff retry on the first candidate / current model if Google had a brief 503 spike
+        // Brief final retry on current model for transient 503 spikes
         if (first.httpCode == 503 || first.httpCode == 500) {
-            delay(1500L)
+            delay(700L)
             val retry = callGenerateContentRaw(apiKey, currentModel, payload)
             if (retry.isSuccess) return Result.success(retry.text!!)
             lastError = retry.errorMessage ?: lastError

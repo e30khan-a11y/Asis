@@ -259,28 +259,9 @@ class FloatingOverlayService : Service() {
             onAudioReady = { wavBytes ->
                 mainHandler.post {
                     setMicVisualState(MicState.WORKING)
-                    showStatusPill("Understanding voice...", autoHideMs = 0)
-                }
-                serviceScope.launch {
-                    val res = agentBrain?.transcribeAudio(wavBytes)
-                    res?.onSuccess { transcript ->
-                        AgentLogStore.add("Heard: $transcript")
-                        mainHandler.post {
-                            showStatusPill("Heard: $transcript", autoHideMs = 0)
-                        }
-                        agentBrain?.executeGoal(transcript)
-                    }?.onFailure { err ->
-                        val msg = "Error: ${err.message ?: "Transcription failed"}"
-                        AgentLogStore.add(msg)
-                        mainHandler.post {
-                            setMicVisualState(MicState.ERROR)
-                            showStatusPill(msg, autoHideMs = 5500)
-                            mainHandler.postDelayed({
-                                setMicVisualState(MicState.IDLE)
-                                resumeWakeWordIfEnabled()
-                            }, 2500)
-                        }
-                    }
+                    showStatusPill("Thinking...", autoHideMs = 0)
+                    // Single-shot: sends audio + screen together in 1 request (2x faster!)
+                    agentBrain?.executeAudioGoal(wavBytes)
                 }
             },
             onError = { errMsg ->

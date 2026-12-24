@@ -153,4 +153,14 @@ class VoiceAgentCoreTest {
         assertFalse(WakeWordMatcher.matchesResultJson("""{"partial":"[unk]"}""", "hey agent"))
         assertFalse(WakeWordMatcher.matchesResultJson("""{"text":""}""", "hey agent"))
     }
+
+    @Test
+    fun localCommandMatcher_matchesInstantPersianAndEnglishCommands() {
+        assertEquals("home", LocalCommandMatcher.matchAction("home"))
+        assertEquals("home", LocalCommandMatcher.matchAction("برو خانه"))
+        assertEquals("back", LocalCommandMatcher.matchAction("برگرد!"))
+        assertEquals("scroll_down", LocalCommandMatcher.matchAction("اسکرول پایین"))
+        assertEquals("notifications", LocalCommandMatcher.matchAction("Notifications"))
+        assertEquals(null, LocalCommandMatcher.matchAction("open whatsapp and message ali"))
+    }
 }

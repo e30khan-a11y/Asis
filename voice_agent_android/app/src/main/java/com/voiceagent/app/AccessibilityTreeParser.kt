@@ -29,7 +29,7 @@ data class ScreenDump(
 
 object AccessibilityTreeParser {
 
-    private const val MAX_NODES = 120
+    private const val MAX_NODES = 90
 
     fun parse(
         root: AccessibilityNodeInfo?,

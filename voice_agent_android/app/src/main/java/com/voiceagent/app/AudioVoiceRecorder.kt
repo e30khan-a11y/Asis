@@ -59,10 +59,10 @@ class AudioVoiceRecorder(
         private const val TAG = "AudioVoiceRecorder"
         private const val SAMPLE_RATE = 16000
         private const val SPEECH_RMS_THRESHOLD = 420.0
-        private const val SILENCE_AFTER_SPEECH_MS = 1750L
-        private const val INITIAL_SILENCE_TIMEOUT_MS = 6000L
-        private const val MAX_RECORDING_MS = 20000L
-        private const val MIN_AUDIO_BYTES = 6400 // ~0.2s
+        private const val SILENCE_AFTER_SPEECH_MS = 1050L
+        private const val INITIAL_SILENCE_TIMEOUT_MS = 4500L
+        private const val MAX_RECORDING_MS = 18000L
+        private const val MIN_AUDIO_BYTES = 4800 // ~0.15s
     }
 
     private val isRecording = AtomicBoolean(false)
