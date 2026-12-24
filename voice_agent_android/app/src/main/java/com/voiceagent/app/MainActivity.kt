@@ -33,6 +33,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var apiKeyEditText: EditText
     private lateinit var btnSaveKey: Button
     private lateinit var btnTestApi: Button
+    private lateinit var btnSelectModel: Button
     private lateinit var tvApiStatus: TextView
     private lateinit var switchGeminiVoice: Switch
     private lateinit var switchTtsReply: Switch
@@ -96,6 +97,7 @@ class MainActivity : AppCompatActivity() {
         apiKeyEditText = findViewById(R.id.etApiKey)
         btnSaveKey = findViewById(R.id.btnSaveApiKey)
         btnTestApi = findViewById(R.id.btnTestApi)
+        btnSelectModel = findViewById(R.id.btnSelectModel)
         tvApiStatus = findViewById(R.id.tvApiStatus)
         switchGeminiVoice = findViewById(R.id.switchGeminiVoice)
         switchTtsReply = findViewById(R.id.switchTtsReply)
@@ -139,7 +141,7 @@ class MainActivity : AppCompatActivity() {
             if (typedKey.isNotEmpty()) {
                 prefs.apiKey = typedKey
             }
-            tvApiStatus.text = "Testing Gemini API connection..."
+            tvApiStatus.text = "Testing Gemini API (auto-switching if 503)..."
             btnTestApi.isEnabled = false
             lifecycleScope.launch {
                 val brain = AgentBrain(this@MainActivity, {})
@@ -152,6 +154,37 @@ class MainActivity : AppCompatActivity() {
                     val errText = err.message ?: "Connection failed"
                     tvApiStatus.text = "❌ $errText"
                     AgentLogStore.add("API test failed: $errText")
+                }
+            }
+        }
+
+        btnSelectModel.setOnClickListener {
+            val typedKey = apiKeyEditText.text.toString().trim()
+            if (typedKey.isNotEmpty()) {
+                prefs.apiKey = typedKey
+            }
+            tvApiStatus.text = "Loading available models..."
+            btnSelectModel.isEnabled = false
+            lifecycleScope.launch {
+                val brain = AgentBrain(this@MainActivity, {})
+                val res = brain.fetchAvailableModels()
+                btnSelectModel.isEnabled = true
+                res.onSuccess { models ->
+                    val arr = models.toTypedArray()
+                    val currentIdx = models.indexOf(prefs.modelName).coerceAtLeast(0)
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Select Gemini Model")
+                        .setSingleChoiceItems(arr, currentIdx) { dialog, which ->
+                            val chosen = arr[which]
+                            prefs.modelName = chosen
+                            tvApiStatus.text = "Selected: $chosen"
+                            AgentLogStore.add("Model switched to $chosen")
+                            dialog.dismiss()
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }.onFailure { err ->
+                    tvApiStatus.text = "❌ ${err.message}"
                 }
             }
         }

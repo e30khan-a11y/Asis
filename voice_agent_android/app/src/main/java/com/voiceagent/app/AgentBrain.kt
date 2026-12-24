@@ -76,19 +76,25 @@ object GeminiParsers {
             401, 403 -> "API key rejected or region blocked (check API key / VPN). ${apiMsg.take(80)}"
             404 -> "Model not found (404): ${apiMsg.take(80)}"
             429 -> "Rate limit / quota exceeded (429). Wait a moment and retry."
+            500, 502, 503, 504 -> "Model temporarily overloaded (HTTP $httpCode). ${apiMsg.take(80)}"
             else -> "API error HTTP $httpCode: ${apiMsg.ifBlank { responseBody.take(100) }}"
         }
     }
 
+    fun shouldFallbackOnHttpCode(httpCode: Int): Boolean {
+        return httpCode == 404 || httpCode == 429 || httpCode == 500 || httpCode == 502 || httpCode == 503 || httpCode == 504
+    }
+
     /**
-     * Picks the best active general-purpose Flash model from a GET /v1beta/models JSON payload.
+     * Returns all active general-purpose Gemini models supporting generateContent, ranked best-first
+     * (stable flash & flash-lite prioritized, excluding TTS/Live/Image/Embedding-only models).
      */
-    fun pickBestFlashModel(listModelsJson: String): String? {
+    fun rankAvailableModels(listModelsJson: String): List<String> {
         val models = try {
             JSONObject(listModelsJson).optJSONArray("models")
         } catch (_: Exception) {
             null
-        } ?: return null
+        } ?: return emptyList()
 
         val candidates = mutableListOf<String>()
         for (i in 0 until models.length()) {
@@ -106,27 +112,35 @@ object GeminiParsers {
             val name = m.optString("name", "").removePrefix("models/").trim()
             if (name.isEmpty()) continue
             val lower = name.lowercase()
-            if (!lower.contains("gemini") || !lower.contains("flash")) continue
+            if (!lower.contains("gemini")) continue
             if (lower.contains("tts") || lower.contains("live") || lower.contains("image") ||
-                lower.contains("embedding") || lower.contains("audio-only") || lower.contains("thinking-exp")
+                lower.contains("embedding") || lower.contains("audio-only") ||
+                lower.contains("robotics") || lower.contains("computer-use") ||
+                lower.contains("aqa") || lower.contains("vision")
             ) {
                 continue
             }
             candidates.add(name)
         }
 
-        if (candidates.isEmpty()) return null
+        return candidates.distinct().sortedWith(
+            compareByDescending<String> { if (it.contains("flash")) 1 else 0 }
+                .thenByDescending { if (it == "gemini-flash-lite-latest" || it.contains("flash-lite")) 1 else 0 }
+                .thenByDescending { if (!it.contains("preview") && !it.contains("exp")) 1 else 0 }
+                .thenByDescending { extractMajorMinor(it).first }
+                .thenByDescending { extractMajorMinor(it).second }
+                .thenBy { if (it.endsWith("-latest")) 1 else 0 }
+        )
+    }
 
-        // Prefer rolling latest alias if present
-        candidates.firstOrNull { it == "gemini-flash-latest" }?.let { return it }
-
-        // Otherwise sort by version number descending, preferring non-lite and non-preview
-        return candidates.maxWithOrNull(compareBy<String>(
-            { extractMajorMinor(it).first },
-            { extractMajorMinor(it).second },
-            { if (it.contains("lite")) 0 else 1 },
-            { if (it.contains("preview") || it.contains("exp")) 0 else 1 }
-        ))
+    /**
+     * Picks the best active general-purpose Flash model from a GET /v1beta/models JSON payload.
+     */
+    fun pickBestFlashModel(listModelsJson: String): String? {
+        val ranked = rankAvailableModels(listModelsJson)
+        return ranked.firstOrNull { it == "gemini-flash-latest" }
+            ?: ranked.firstOrNull { it.contains("flash") }
+            ?: ranked.firstOrNull()
     }
 
     private fun extractMajorMinor(modelId: String): Pair<Int, Int> {
@@ -176,8 +190,36 @@ class AgentBrain(
         postStatus("Stopped")
     }
 
+    private data class RawApiResult(
+        val text: String? = null,
+        val httpCode: Int = 0,
+        val errorMessage: String? = null
+    ) {
+        val isSuccess: Boolean get() = text != null && errorMessage == null
+    }
+
+    @Volatile
+    private var cachedAvailableModels: List<String> = emptyList()
+
     /**
-     * Tests the saved API key and auto-detects the best active Gemini Flash model.
+     * Fetches available generateContent models for the saved API key (for the Model Picker dialog).
+     */
+    suspend fun fetchAvailableModels(): Result<List<String>> = withContext(Dispatchers.IO) {
+        val apiKey = prefs.apiKey
+        if (apiKey.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Save your Gemini API Key first."))
+        }
+        val models = discoverRankedModels(apiKey)
+        if (models.isEmpty()) {
+            Result.failure(IllegalStateException("Could not load models list (check API key / VPN)."))
+        } else {
+            cachedAvailableModels = models
+            Result.success(models)
+        }
+    }
+
+    /**
+     * Tests the saved API key and auto-selects a healthy non-overloaded Gemini model if current hits 503/404/429.
      */
     suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
@@ -185,8 +227,6 @@ class AgentBrain(
             return@withContext Result.failure(IllegalStateException("Please enter and save your Gemini API Key first."))
         }
 
-        // Try current model first; if 404, auto-discover via ListModels
-        val currentModel = prefs.modelName
         val testPayload = JSONObject().apply {
             put("contents", JSONArray().apply {
                 put(JSONObject().apply {
@@ -197,24 +237,16 @@ class AgentBrain(
             })
         }
 
-        val firstTry = callGenerateContentRaw(apiKey, currentModel, testPayload)
-        if (firstTry.isSuccess) {
-            return@withContext Result.success("Connected! Active model: $currentModel")
-        }
-
-        val errMsg = firstTry.exceptionOrNull()?.message.orEmpty()
-        if (errMsg.contains("404") || errMsg.contains("not found", ignoreCase = true)) {
-            val discovered = discoverBestFlashModel(apiKey)
-            if (discovered != null) {
-                prefs.modelName = discovered
-                val secondTry = callGenerateContentRaw(apiKey, discovered, testPayload)
-                if (secondTry.isSuccess) {
-                    return@withContext Result.success("Connected! Auto-selected model: $discovered")
-                }
-                return@withContext Result.failure(secondTry.exceptionOrNull()!!)
+        val originalModel = prefs.modelName
+        val res = callGenerateContentWithFallback(apiKey, testPayload)
+        res.map {
+            val activeModel = prefs.modelName
+            if (activeModel != originalModel) {
+                "Connected! Auto-switched to $activeModel (previous was busy/unavailable)"
+            } else {
+                "Connected! Active model: $activeModel"
             }
         }
-        return@withContext Result.failure(firstTry.exceptionOrNull() ?: IllegalStateException("Connection failed"))
     }
 
     /**
@@ -550,26 +582,66 @@ Rules:
     ): Result<String> {
         val currentModel = prefs.modelName
         val first = callGenerateContentRaw(apiKey, currentModel, payload)
-        if (first.isSuccess) return first
+        if (first.isSuccess) return Result.success(first.text!!)
 
-        val errMsg = first.exceptionOrNull()?.message.orEmpty()
-        if (errMsg.contains("404") || errMsg.contains("not found", ignoreCase = true)) {
-            val discovered = discoverBestFlashModel(apiKey)
-            if (discovered != null && discovered != currentModel) {
-                Log.i(TAG, "Auto-switched Gemini model from $currentModel to $discovered")
-                AgentLogStore.add("Auto-switched model -> $discovered")
-                prefs.modelName = discovered
-                return callGenerateContentRaw(apiKey, discovered, payload)
+        // If the error is NOT retryable/model-related (e.g., 400 invalid key, 401/403 blocked), return immediately
+        if (!GeminiParsers.shouldFallbackOnHttpCode(first.httpCode)) {
+            return Result.failure(IllegalStateException(first.errorMessage ?: "API error"))
+        }
+
+        // Discover live ranked models from the user's API key (cached after first lookup)
+        val liveModels = if (cachedAvailableModels.isNotEmpty()) {
+            cachedAvailableModels
+        } else {
+            discoverRankedModels(apiKey).also { if (it.isNotEmpty()) cachedAvailableModels = it }
+        }
+
+        // Build deduplicated fallback queue (try other healthy flash/flash-lite models first)
+        val builtInFallbacks = listOf(
+            "gemini-flash-lite-latest",
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-flash-latest"
+        )
+        val candidates = (liveModels + builtInFallbacks)
+            .distinct()
+            .filter { it != currentModel }
+            .take(6)
+
+        var lastError = first.errorMessage ?: "Model overloaded (HTTP ${first.httpCode})"
+
+        // Try alternative models right away so user doesn't wait when one model is overloaded (503)
+        for (candidate in candidates) {
+            delay(350L)
+            val attempt = callGenerateContentRaw(apiKey, candidate, payload)
+            if (attempt.isSuccess) {
+                Log.i(TAG, "Auto-switched Gemini model from $currentModel (HTTP ${first.httpCode}) to $candidate")
+                AgentLogStore.add("Switched model -> $candidate (was HTTP ${first.httpCode})")
+                prefs.modelName = candidate
+                return Result.success(attempt.text!!)
+            }
+            lastError = attempt.errorMessage ?: lastError
+            if (!GeminiParsers.shouldFallbackOnHttpCode(attempt.httpCode)) {
+                return Result.failure(IllegalStateException(lastError))
             }
         }
-        return first
+
+        // Final backoff retry on the first candidate / current model if Google had a brief 503 spike
+        if (first.httpCode == 503 || first.httpCode == 500) {
+            delay(1500L)
+            val retry = callGenerateContentRaw(apiKey, currentModel, payload)
+            if (retry.isSuccess) return Result.success(retry.text!!)
+            lastError = retry.errorMessage ?: lastError
+        }
+
+        return Result.failure(IllegalStateException(lastError))
     }
 
     private fun callGenerateContentRaw(
         apiKey: String,
         model: String,
         payload: JSONObject
-    ): Result<String> {
+    ): RawApiResult {
         return try {
             val url = "$BASE_URL/models/$model:generateContent?key=$apiKey"
             val request = Request.Builder()
@@ -581,16 +653,17 @@ Rules:
                 val resStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     val friendly = GeminiParsers.parseApiError(response.code, resStr)
-                    Log.e(TAG, "Gemini HTTP ${response.code}: $friendly")
-                    return Result.failure(IllegalStateException(friendly))
+                    Log.e(TAG, "Gemini [$model] HTTP ${response.code}: $friendly")
+                    return RawApiResult(httpCode = response.code, errorMessage = friendly)
                 }
 
                 val root = JSONObject(resStr)
                 val candidates = root.optJSONArray("candidates")
                 if (candidates == null || candidates.length() == 0) {
                     val blockReason = root.optJSONObject("promptFeedback")?.optString("blockReason", "").orEmpty()
-                    return Result.failure(
-                        IllegalStateException("AI returned no candidates${if (blockReason.isNotBlank()) " ($blockReason)" else ""}")
+                    return RawApiResult(
+                        httpCode = response.code,
+                        errorMessage = "AI returned no candidates${if (blockReason.isNotBlank()) " ($blockReason)" else ""}"
                     )
                 }
 
@@ -606,30 +679,30 @@ Rules:
                 }.trim()
 
                 if (text.isEmpty()) {
-                    Result.failure(IllegalStateException("AI returned empty text"))
+                    RawApiResult(httpCode = response.code, errorMessage = "AI returned empty text")
                 } else {
-                    Result.success(text)
+                    RawApiResult(text = text, httpCode = response.code)
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Gemini request error", e)
-            Result.failure(IllegalStateException("Network error: ${e.message ?: "check internet/VPN"}"))
+            Log.e(TAG, "Gemini [$model] request error", e)
+            RawApiResult(httpCode = 0, errorMessage = "Network error: ${e.message ?: "check internet/VPN"}")
         }
     }
 
-    private fun discoverBestFlashModel(apiKey: String): String? {
+    private fun discoverRankedModels(apiKey: String): List<String> {
         return try {
             val req = Request.Builder()
                 .url("$BASE_URL/models?key=$apiKey")
                 .get()
                 .build()
             httpClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return null
-                GeminiParsers.pickBestFlashModel(res.body?.string().orEmpty())
+                if (!res.isSuccessful) return emptyList()
+                GeminiParsers.rankAvailableModels(res.body?.string().orEmpty())
             }
         } catch (e: Exception) {
-            Log.w(TAG, "discoverBestFlashModel failed", e)
-            null
+            Log.w(TAG, "discoverRankedModels failed", e)
+            emptyList()
         }
     }
 

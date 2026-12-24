@@ -54,7 +54,7 @@ class VoiceAgentCoreTest {
               ]
             }
         """.trimIndent()
-        assertEquals("gemini-3.5-flash", GeminiParsers.pickBestFlashModel(payloadWithoutAlias))
+        assertEquals("gemini-3.1-flash-lite", GeminiParsers.pickBestFlashModel(payloadWithoutAlias))
     }
 
     @Test
@@ -73,6 +73,39 @@ class VoiceAgentCoreTest {
 
         val err429 = GeminiParsers.parseApiError(429, "{}")
         assertTrue(err429.contains("429"))
+
+        val err503 = GeminiParsers.parseApiError(
+            503,
+            """{"error":{"message":"The model is overloaded. Please try again later."}}"""
+        )
+        assertTrue(err503.contains("503"))
+        assertTrue(err503.contains("overloaded", ignoreCase = true))
+
+        assertTrue(GeminiParsers.shouldFallbackOnHttpCode(503))
+        assertTrue(GeminiParsers.shouldFallbackOnHttpCode(404))
+        assertTrue(GeminiParsers.shouldFallbackOnHttpCode(429))
+        assertFalse(GeminiParsers.shouldFallbackOnHttpCode(401))
+        assertFalse(GeminiParsers.shouldFallbackOnHttpCode(400))
+    }
+
+    @Test
+    fun rankAvailableModels_returnsMultipleFallbackCandidates() {
+        val payload = """
+            {
+              "models": [
+                {"name": "models/gemini-2.5-flash-tts", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-2.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-flash-latest", "supportedGenerationMethods": ["generateContent"]}
+              ]
+            }
+        """.trimIndent()
+        val ranked = GeminiParsers.rankAvailableModels(payload)
+        assertEquals(4, ranked.size)
+        assertTrue(ranked.first().contains("flash-lite"))
+        assertTrue(ranked.contains("gemini-3.5-flash"))
+        assertFalse(ranked.any { it.contains("tts") })
     }
 
     @Test

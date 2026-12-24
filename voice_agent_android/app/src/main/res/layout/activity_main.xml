@@ -94,12 +94,22 @@
                     android:backgroundTint="#334155"
                     android:textColor="#F8FAFC" />
 
+                <Button
+                    android:id="@+id/btnSelectModel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="6dp"
+                    android:text="Models"
+                    android:textSize="12sp"
+                    android:backgroundTint="#334155"
+                    android:textColor="#38BDF8" />
+
                 <TextView
                     android:id="@+id/tvApiStatus"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:layout_marginStart="10dp"
+                    android:layout_marginStart="8dp"
                     android:text="Model: gemini-flash-latest"
                     android:textColor="#CBD5E1"
                     android:textSize="12sp" />
