@@ -35,6 +35,10 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("tts_enabled", true)
         set(value) = prefs.edit().putBoolean("tts_enabled", value).apply()
 
+    var autoListenOnOpen: Boolean
+        get() = prefs.getBoolean("auto_listen_on_open", false)
+        set(value) = prefs.edit().putBoolean("auto_listen_on_open", value).apply()
+
     companion object {
         const val DEFAULT_MODEL = "gemini-flash-latest"
         const val VOICE_MODE_GEMINI_AUDIO = "gemini_audio"

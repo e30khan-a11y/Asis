@@ -153,6 +153,26 @@
                 android:textSize="13sp"
                 android:checked="true"
                 android:paddingVertical="6dp" />
+
+            <Switch
+                android:id="@+id/switchAutoListen"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Auto-listen immediately when app opens"
+                android:textColor="#E2E8F0"
+                android:textSize="13sp"
+                android:checked="false"
+                android:paddingVertical="6dp" />
+
+            <Button
+                android:id="@+id/btnDefaultAssistant"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="8dp"
+                android:text="Set as Default Digital Assistant"
+                android:textSize="13sp"
+                android:backgroundTint="#0F766E"
+                android:textColor="#FFFFFF" />
         </LinearLayout>
 
         <!-- Permissions Section -->

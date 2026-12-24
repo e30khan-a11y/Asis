@@ -66,6 +66,7 @@ class FloatingOverlayService : Service() {
         private const val CHANNEL_ID = "VoiceAgentOverlayChannel"
         private const val NOTIFICATION_ID = 1001
         const val ACTION_RUN_TEXT_COMMAND = "com.voiceagent.app.RUN_TEXT_COMMAND"
+        const val ACTION_TRIGGER_LISTEN = "com.voiceagent.app.TRIGGER_LISTEN"
         const val EXTRA_COMMAND_TEXT = "command_text"
 
         @Volatile
@@ -89,12 +90,26 @@ class FloatingOverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_RUN_TEXT_COMMAND) {
-            val cmd = intent.getStringExtra(EXTRA_COMMAND_TEXT)?.trim().orEmpty()
-            if (cmd.isNotEmpty()) {
-                setMicVisualState(MicState.WORKING)
-                showStatusPill("Running: $cmd", autoHideMs = 0)
-                agentBrain?.executeGoal(cmd)
+        when (intent?.action) {
+            ACTION_RUN_TEXT_COMMAND -> {
+                val cmd = intent.getStringExtra(EXTRA_COMMAND_TEXT)?.trim().orEmpty()
+                if (cmd.isNotEmpty()) {
+                    setMicVisualState(MicState.WORKING)
+                    showStatusPill("Running: $cmd", autoHideMs = 0)
+                    agentBrain?.executeGoal(cmd)
+                }
+            }
+            ACTION_TRIGGER_LISTEN -> {
+                // Delay briefly so the overlay view & foreground mic type are fully attached on cold start
+                mainHandler.postDelayed({
+                    if (isRunning &&
+                        agentBrain?.isRunning() != true &&
+                        audioRecorder?.isActive() != true &&
+                        speechManager?.isActive() != true
+                    ) {
+                        onMicClicked()
+                    }
+                }, 180L)
             }
         }
         return START_STICKY

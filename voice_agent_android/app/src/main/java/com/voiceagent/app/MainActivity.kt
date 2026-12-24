@@ -37,6 +37,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvApiStatus: TextView
     private lateinit var switchGeminiVoice: Switch
     private lateinit var switchTtsReply: Switch
+    private lateinit var switchAutoListen: Switch
+    private lateinit var btnDefaultAssistant: Button
     private lateinit var btnAccessibility: Button
     private lateinit var btnOverlay: Button
     private lateinit var btnMicPermission: Button
@@ -89,6 +91,40 @@ class MainActivity : AppCompatActivity() {
         if (!didAutoCheckUpdate) {
             didAutoCheckUpdate = true
             checkAppUpdate(manual = false)
+            if (prefs.autoListenOnOpen && hasAllPermissions() && prefs.apiKey.isNotBlank()) {
+                val trigger = Intent(this, FloatingOverlayService::class.java).apply {
+                    action = FloatingOverlayService.ACTION_TRIGGER_LISTEN
+                }
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(trigger)
+                    } else {
+                        startService(trigger)
+                    }
+                    moveTaskToBack(true)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun openDefaultAssistantSettings() {
+        val intents = listOf(
+            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS),
+            Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (i in intents) {
+            try {
+                startActivity(i)
+                Toast.makeText(
+                    this,
+                    "Select 'Voice Agent AI' as your Default Digital Assistant app",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -101,6 +137,8 @@ class MainActivity : AppCompatActivity() {
         tvApiStatus = findViewById(R.id.tvApiStatus)
         switchGeminiVoice = findViewById(R.id.switchGeminiVoice)
         switchTtsReply = findViewById(R.id.switchTtsReply)
+        switchAutoListen = findViewById(R.id.switchAutoListen)
+        btnDefaultAssistant = findViewById(R.id.btnDefaultAssistant)
         btnAccessibility = findViewById(R.id.btnAccessibility)
         btnOverlay = findViewById(R.id.btnOverlay)
         btnMicPermission = findViewById(R.id.btnMicPermission)
@@ -122,6 +160,7 @@ class MainActivity : AppCompatActivity() {
         tvApiStatus.text = "Model: ${prefs.modelName}"
         switchGeminiVoice.isChecked = prefs.voiceMode == PrefsManager.VOICE_MODE_GEMINI_AUDIO
         switchTtsReply.isChecked = prefs.ttsEnabled
+        switchAutoListen.isChecked = prefs.autoListenOnOpen
     }
 
     private fun setupListeners() {
@@ -199,6 +238,14 @@ class MainActivity : AppCompatActivity() {
 
         switchTtsReply.setOnCheckedChangeListener { _, isChecked ->
             prefs.ttsEnabled = isChecked
+        }
+
+        switchAutoListen.setOnCheckedChangeListener { _, isChecked ->
+            prefs.autoListenOnOpen = isChecked
+        }
+
+        btnDefaultAssistant.setOnClickListener {
+            openDefaultAssistantSettings()
         }
 
         btnAccessibility.setOnClickListener {
