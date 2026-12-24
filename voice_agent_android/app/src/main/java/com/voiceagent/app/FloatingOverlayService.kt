@@ -10,7 +10,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
@@ -26,6 +28,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
@@ -342,8 +345,10 @@ class FloatingOverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val btnSize = dpToPx(64f)
-        val iconSize = dpToPx(34f)
+        val btnSize = dpToPx(46f)
+        val iconSize = dpToPx(30f)
+        val closeSize = dpToPx(18f)
+        val badgeOffset = dpToPx(7f)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -353,7 +358,7 @@ class FloatingOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dpToPx(16f)
+            x = dpToPx(14f)
             y = dpToPx(240f)
         }
 
@@ -362,59 +367,110 @@ class FloatingOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(dpToPx(6f), dpToPx(6f), dpToPx(6f), dpToPx(6f))
+            setPadding(dpToPx(2f), dpToPx(2f), dpToPx(4f), dpToPx(2f))
+        }
+
+        // Holder for compact rounded-square robot button + tiny top-left X close badge
+        val robotHolder = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(btnSize + badgeOffset, btnSize + badgeOffset)
+            clipChildren = false
+            clipToPadding = false
         }
 
         micButton = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(btnSize, btnSize)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#374151"))
-                setStroke(dpToPx(3f), Color.parseColor("#9CA3AF"))
+            layoutParams = FrameLayout.LayoutParams(btnSize, btnSize).apply {
+                gravity = Gravity.BOTTOM or Gravity.END
             }
-            elevation = dpToPx(10f).toFloat()
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpToPx(13f).toFloat()
+                setColor(Color.parseColor("#374151"))
+                setStroke(dpToPx(2.2f), Color.parseColor("#9CA3AF"))
+            }
+            elevation = dpToPx(8f).toFloat()
         }
 
         micIconView = ImageView(this).apply {
             layoutParams = FrameLayout.LayoutParams(iconSize, iconSize).apply {
                 gravity = Gravity.CENTER
             }
-            setImageDrawable(MicrophoneVectorDrawable())
+            setImageDrawable(RobotFaceDrawable())
         }
         micButton?.addView(micIconView)
 
+        // Small "×" button at top-left corner to completely close the floating assistant
+        val closeButton = TextView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(closeSize, closeSize).apply {
+                gravity = Gravity.TOP or Gravity.START
+            }
+            text = "×"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            includeFontPadding = false
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#DC2626"))
+                setStroke(dpToPx(1.2f), Color.WHITE)
+            }
+            elevation = dpToPx(12f).toFloat()
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                AgentLogStore.add("Closed via overlay X button")
+                stopSelf()
+            }
+        }
+
+        robotHolder.addView(micButton)
+        robotHolder.addView(closeButton)
+
+        // Cloud-shaped speech bubble next to the robot for status/thinking/listening text
         statusPill = TextView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                marginStart = dpToPx(10f)
+                marginStart = dpToPx(6f)
             }
-            maxWidth = dpToPx(220f)
-            maxLines = 2
+            maxWidth = dpToPx(215f)
+            maxLines = 3
             ellipsize = TextUtils.TruncateAt.END
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setPadding(dpToPx(12f), dpToPx(8f), dpToPx(12f), dpToPx(8f))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpToPx(18f).toFloat()
-                setColor(Color.parseColor("#E6111827"))
-                setStroke(dpToPx(1f), Color.parseColor("#374151"))
-            }
+            setTextColor(Color.parseColor("#0F172A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dpToPx(24f), dpToPx(11f), dpToPx(16f), dpToPx(11f))
+            background = CloudBubbleDrawable()
             elevation = dpToPx(6f).toFloat()
             visibility = View.GONE
         }
 
-        rootContainer?.addView(micButton)
+        rootContainer?.addView(robotHolder)
         rootContainer?.addView(statusPill)
 
-        // Drag & Click Logic on the mic button
+        // Drag, Tap, and Long-Press (opens MainActivity) on the robot square
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
         var isClick = true
+        var longPressTriggered = false
+        val touchSlop = dpToPx(6f)
+        val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(450L)
+
+        val longPressRunnable = Runnable {
+            if (isClick) {
+                longPressTriggered = true
+                micButton?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                micButton?.animate()?.scaleX(1.0f)?.scaleY(1.0f)?.setDuration(120)?.start()
+                val openIntent = Intent(this@FloatingOverlayService, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+                try {
+                    startActivity(openIntent)
+                } catch (e: Exception) {
+                    AgentLogStore.add("Could not open app: ${e.message}")
+                }
+            }
+        }
 
         micButton?.setOnTouchListener { v, event ->
             when (event.action) {
@@ -424,33 +480,42 @@ class FloatingOverlayService : Service() {
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     isClick = true
-                    v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(90).start()
+                    longPressTriggered = false
+                    mainHandler.postDelayed(longPressRunnable, longPressTimeout)
+                    v.animate().scaleX(0.90f).scaleY(0.90f).setDuration(90).start()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - initialTouchX).toInt()
                     val dy = (event.rawY - initialTouchY).toInt()
-                    if (Math.abs(dx) > dpToPx(8f) || Math.abs(dy) > dpToPx(8f)) {
-                        isClick = false
+                    if (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop) {
+                        if (isClick) {
+                            isClick = false
+                            mainHandler.removeCallbacks(longPressRunnable)
+                        }
                     }
-                    params.x = initialX + dx
-                    params.y = initialY + dy
-                    try {
-                        windowManager.updateViewLayout(rootContainer, params)
-                    } catch (_: Exception) {
+                    if (!longPressTriggered) {
+                        params.x = initialX + dx
+                        params.y = initialY + dy
+                        try {
+                            windowManager.updateViewLayout(rootContainer, params)
+                        } catch (_: Exception) {
+                        }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    mainHandler.removeCallbacks(longPressRunnable)
                     v.animate().scaleX(1.0f).scaleY(1.0f).setDuration(140)
                         .setInterpolator(OvershootInterpolator()).start()
-                    if (isClick) {
+                    if (isClick && !longPressTriggered) {
                         v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         onMicClicked()
                     }
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    mainHandler.removeCallbacks(longPressRunnable)
                     v.animate().scaleX(1.0f).scaleY(1.0f).setDuration(100).start()
                     true
                 }
@@ -528,22 +593,22 @@ class FloatingOverlayService : Service() {
             when (state) {
                 MicState.IDLE -> {
                     bg.setColor(Color.parseColor("#374151"))
-                    bg.setStroke(dpToPx(3f), Color.parseColor("#9CA3AF"))
+                    bg.setStroke(dpToPx(2.2f), Color.parseColor("#9CA3AF"))
                     micButton?.animate()?.scaleX(1.0f)?.scaleY(1.0f)?.setDuration(180)?.start()
                 }
                 MicState.LISTENING -> {
                     bg.setColor(Color.parseColor("#10B981"))
-                    bg.setStroke(dpToPx(4f), Color.parseColor("#6EE7B7"))
-                    micButton?.animate()?.scaleX(1.12f)?.scaleY(1.12f)?.setDuration(200)?.start()
+                    bg.setStroke(dpToPx(2.6f), Color.parseColor("#6EE7B7"))
+                    micButton?.animate()?.scaleX(1.10f)?.scaleY(1.10f)?.setDuration(200)?.start()
                 }
                 MicState.WORKING -> {
                     bg.setColor(Color.parseColor("#EF4444"))
-                    bg.setStroke(dpToPx(4f), Color.parseColor("#FCA5A5"))
-                    micButton?.animate()?.scaleX(1.06f)?.scaleY(1.06f)?.setDuration(180)?.start()
+                    bg.setStroke(dpToPx(2.6f), Color.parseColor("#FCA5A5"))
+                    micButton?.animate()?.scaleX(1.05f)?.scaleY(1.05f)?.setDuration(180)?.start()
                 }
                 MicState.ERROR -> {
                     bg.setColor(Color.parseColor("#D97706"))
-                    bg.setStroke(dpToPx(4f), Color.parseColor("#FDE68A"))
+                    bg.setStroke(dpToPx(2.6f), Color.parseColor("#FDE68A"))
                     micButton?.animate()?.scaleX(1.0f)?.scaleY(1.0f)?.setDuration(180)?.start()
                 }
             }
@@ -574,15 +639,23 @@ class FloatingOverlayService : Service() {
         AgentLogStore.add("Floating assistant stopped")
     }
 
-    private inner class MicrophoneVectorDrawable : android.graphics.drawable.Drawable() {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    /**
+     * Crisp vector robot face icon for the floating square button.
+     */
+    private inner class RobotFaceDrawable : android.graphics.drawable.Drawable() {
+        private val whiteFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        private val darkFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
             style = Paint.Style.FILL
         }
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
         }
 
         override fun draw(canvas: Canvas) {
@@ -591,40 +664,142 @@ class FloatingOverlayService : Service() {
             val h = b.height().toFloat()
             if (w <= 0 || h <= 0) return
 
-            strokePaint.strokeWidth = w * 0.10f
             val cx = b.left + w / 2f
             val cy = b.top + h / 2f
+            strokePaint.strokeWidth = w * 0.08f
 
-            val capWidth = w * 0.36f
-            val capHeight = h * 0.50f
-            val capLeft = cx - capWidth / 2f
-            val capTop = cy - capHeight * 0.62f
-            val capRect = RectF(capLeft, capTop, capLeft + capWidth, capTop + capHeight)
-            canvas.drawRoundRect(capRect, capWidth / 2f, capWidth / 2f, paint)
+            // Antenna stem & tip
+            canvas.drawLine(cx, cy - h * 0.28f, cx, cy - h * 0.40f, strokePaint)
+            canvas.drawCircle(cx, cy - h * 0.43f, w * 0.075f, whiteFill)
 
-            val cradleWidth = w * 0.60f
-            val cradleHeight = h * 0.44f
-            val cradleLeft = cx - cradleWidth / 2f
-            val cradleTop = cy - cradleHeight * 0.22f
-            val cradleRect = RectF(cradleLeft, cradleTop, cradleLeft + cradleWidth, cradleTop + cradleHeight)
-            canvas.drawArc(cradleRect, 0f, 180f, false, strokePaint)
+            // Side ears
+            val earW = w * 0.08f
+            val earH = h * 0.20f
+            canvas.drawRoundRect(
+                RectF(cx - w * 0.44f, cy - earH / 2f + h * 0.04f, cx - w * 0.44f + earW, cy + earH / 2f + h * 0.04f),
+                earW / 2f, earW / 2f, whiteFill
+            )
+            canvas.drawRoundRect(
+                RectF(cx + w * 0.36f, cy - earH / 2f + h * 0.04f, cx + w * 0.36f + earW, cy + earH / 2f + h * 0.04f),
+                earW / 2f, earW / 2f, whiteFill
+            )
 
-            val stemTop = cradleTop + cradleHeight
-            val stemBottom = stemTop + h * 0.16f
-            canvas.drawLine(cx, stemTop, cx, stemBottom, strokePaint)
+            // Robot head (rounded rectangle)
+            val headW = w * 0.72f
+            val headH = h * 0.56f
+            val headRect = RectF(
+                cx - headW / 2f,
+                cy - h * 0.26f,
+                cx + headW / 2f,
+                cy - h * 0.26f + headH
+            )
+            canvas.drawRoundRect(headRect, w * 0.16f, w * 0.16f, whiteFill)
 
-            val baseHalfWidth = w * 0.24f
-            canvas.drawLine(cx - baseHalfWidth, stemBottom, cx + baseHalfWidth, stemBottom, strokePaint)
+            // Dark inner visor strip for cute contrast
+            val visorRect = RectF(
+                headRect.left + w * 0.08f,
+                headRect.top + h * 0.12f,
+                headRect.right - w * 0.08f,
+                headRect.top + h * 0.32f
+            )
+            canvas.drawRoundRect(visorRect, w * 0.09f, w * 0.09f, darkFill)
+
+            // Bright glowing eyes
+            val eyeY = visorRect.centerY()
+            val eyeR = w * 0.058f
+            canvas.drawCircle(cx - w * 0.13f, eyeY, eyeR, whiteFill)
+            canvas.drawCircle(cx + w * 0.13f, eyeY, eyeR, whiteFill)
+
+            // Friendly mouth bar
+            val mouthY = headRect.bottom - h * 0.11f
+            val mouthHalf = w * 0.11f
+            val mouthPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#0F172A")
+                style = Paint.Style.STROKE
+                strokeWidth = w * 0.055f
+                strokeCap = Paint.Cap.ROUND
+            }
+            canvas.drawLine(cx - mouthHalf, mouthY, cx + mouthHalf, mouthY, mouthPaint)
         }
 
         override fun setAlpha(alpha: Int) {
-            paint.alpha = alpha
+            whiteFill.alpha = alpha
+            darkFill.alpha = alpha
             strokePaint.alpha = alpha
         }
 
-        override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
-            paint.colorFilter = colorFilter
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            whiteFill.colorFilter = colorFilter
+            darkFill.colorFilter = colorFilter
             strokePaint.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    /**
+     * Fluffy thought/speech cloud bubble pointing left toward the robot.
+     */
+    private inner class CloudBubbleDrawable : android.graphics.drawable.Drawable() {
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#F5FFFFFF")
+            style = Paint.Style.FILL
+        }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CBD5E1")
+            style = Paint.Style.STROKE
+            strokeWidth = dpToPx(1.2f).toFloat()
+        }
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val w = b.width().toFloat()
+            val h = b.height().toFloat()
+            if (w <= 0 || h <= 0) return
+
+            val pad = dpToPx(1.5f).toFloat()
+            val left = b.left + dpToPx(12f).toFloat()
+            val right = b.right - pad
+            val top = b.top + pad
+            val bottom = b.bottom - pad
+            val bw = (right - left).coerceAtLeast(1f)
+            val bh = (bottom - top).coerceAtLeast(1f)
+            val r = (bh * 0.44f).coerceAtMost(bw * 0.35f)
+
+            val cloudPath = Path()
+            // Main pill body of the cloud
+            cloudPath.addRoundRect(RectF(left, top + bh * 0.14f, right, bottom), r, r, Path.Direction.CW)
+            // Soft fluffy cloud puffs along the top
+            cloudPath.addCircle(left + bw * 0.25f, top + bh * 0.36f, bh * 0.32f, Path.Direction.CW)
+            cloudPath.addCircle(left + bw * 0.52f, top + bh * 0.28f, bh * 0.35f, Path.Direction.CW)
+            cloudPath.addCircle(left + bw * 0.77f, top + bh * 0.38f, bh * 0.29f, Path.Direction.CW)
+
+            // Draw subtle border behind and crisp fill on top
+            canvas.drawPath(cloudPath, borderPaint)
+            canvas.drawPath(cloudPath, fillPaint)
+
+            // Two cute tiny floating thought-cloud dots toward the robot on the left
+            val cy = b.top + h * 0.56f
+            val bigDotX = b.left + dpToPx(8f).toFloat()
+            val bigDotR = dpToPx(3.6f).toFloat()
+            val smallDotX = b.left + dpToPx(2.8f).toFloat()
+            val smallDotR = dpToPx(2.2f).toFloat()
+
+            canvas.drawCircle(bigDotX, cy, bigDotR, borderPaint)
+            canvas.drawCircle(bigDotX, cy, bigDotR, fillPaint)
+            canvas.drawCircle(smallDotX, cy + dpToPx(2.5f), smallDotR, borderPaint)
+            canvas.drawCircle(smallDotX, cy + dpToPx(2.5f), smallDotR, fillPaint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            fillPaint.alpha = alpha
+            borderPaint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            fillPaint.colorFilter = colorFilter
+            borderPaint.colorFilter = colorFilter
         }
 
         @Deprecated("Deprecated in Java")
