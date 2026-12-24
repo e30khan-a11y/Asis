@@ -39,8 +39,18 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("auto_listen_on_open", false)
         set(value) = prefs.edit().putBoolean("auto_listen_on_open", value).apply()
 
+    var wakeWordEnabled: Boolean
+        get() = prefs.getBoolean("wake_word_enabled", false)
+        set(value) = prefs.edit().putBoolean("wake_word_enabled", value).apply()
+
+    var wakeWordPhrase: String
+        get() = prefs.getString("wake_word_phrase", DEFAULT_WAKE_PHRASE)?.trim().orEmpty()
+            .ifBlank { DEFAULT_WAKE_PHRASE }
+        set(value) = prefs.edit().putString("wake_word_phrase", value.trim().lowercase()).apply()
+
     companion object {
         const val DEFAULT_MODEL = "gemini-flash-latest"
+        const val DEFAULT_WAKE_PHRASE = "hey agent"
         const val VOICE_MODE_GEMINI_AUDIO = "gemini_audio"
         const val VOICE_MODE_ANDROID_SPEECH = "android_speech"
     }

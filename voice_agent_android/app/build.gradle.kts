@@ -21,8 +21,8 @@ android {
         applicationId = "com.voiceagent.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "3.1.0"
+        versionCode = 6
+        versionName = "3.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -78,6 +78,7 @@ dependencies {
     implementation("com.google.android.material:material:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.alphacephei:vosk-android:0.3.70")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

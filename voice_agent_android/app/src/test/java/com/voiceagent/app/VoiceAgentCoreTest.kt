@@ -139,4 +139,18 @@ class VoiceAgentCoreTest {
         assertFalse(VersionComparator.isNewer("3.0.0", "3.0.0"))
         assertFalse(VersionComparator.isNewer("2.9.9", "3.0.0"))
     }
+
+    @Test
+    fun wakeWordMatcher_buildsGrammarAndMatchesVariants() {
+        val grammar = WakeWordMatcher.buildGrammarJson("Hey Agent")
+        assertTrue(grammar.contains("hey agent"))
+        assertTrue(grammar.contains("ok agent"))
+        assertTrue(grammar.contains("[unk]"))
+
+        assertTrue(WakeWordMatcher.matchesResultJson("""{"partial":"hey agent"}""", "hey agent"))
+        assertTrue(WakeWordMatcher.matchesResultJson("""{"text":"ok agent"}""", "hey agent"))
+        assertTrue(WakeWordMatcher.matchesResultJson("""{"partial":"hey jarvis"}""", "Hey Jarvis"))
+        assertFalse(WakeWordMatcher.matchesResultJson("""{"partial":"[unk]"}""", "hey agent"))
+        assertFalse(WakeWordMatcher.matchesResultJson("""{"text":""}""", "hey agent"))
+    }
 }

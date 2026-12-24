@@ -39,6 +39,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var switchTtsReply: Switch
     private lateinit var switchAutoListen: Switch
     private lateinit var btnDefaultAssistant: Button
+    private lateinit var switchWakeWord: Switch
+    private lateinit var etWakePhrase: EditText
+    private lateinit var btnSaveWakePhrase: Button
+    private lateinit var progressWakeModel: ProgressBar
+    private lateinit var tvWakeStatus: TextView
     private lateinit var btnAccessibility: Button
     private lateinit var btnOverlay: Button
     private lateinit var btnMicPermission: Button
@@ -108,6 +113,71 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateWakeStatusText() {
+        val ready = WakeWordModelStore.isModelReady(this)
+        tvWakeStatus.text = when {
+            prefs.wakeWordEnabled && ready ->
+                "ON • Listening offline for \"${prefs.wakeWordPhrase}\" when assistant is running."
+            ready ->
+                "OFF • Offline model ready (toggle ON anytime)."
+            else ->
+                "OFF • 100% offline (downloads ~40MB once when enabled)."
+        }
+    }
+
+    private fun downloadWakeModelAndEnable() {
+        switchWakeWord.isEnabled = false
+        progressWakeModel.visibility = View.VISIBLE
+        progressWakeModel.isIndeterminate = false
+        progressWakeModel.max = 100
+        progressWakeModel.progress = 0
+        tvWakeStatus.text = "Downloading offline wake-word model (~40MB)... 0%"
+
+        lifecycleScope.launch {
+            val res = WakeWordModelStore.downloadModel(this@MainActivity) { pct ->
+                runOnUiThread {
+                    progressWakeModel.progress = pct
+                    tvWakeStatus.text = if (pct < 92) {
+                        "Downloading offline wake-word model... $pct%"
+                    } else {
+                        "Unpacking model... $pct%"
+                    }
+                }
+            }
+            switchWakeWord.isEnabled = true
+            progressWakeModel.visibility = View.GONE
+            res.onSuccess {
+                prefs.wakeWordEnabled = true
+                updateWakeStatusText()
+                notifyWakeWordService()
+                AgentLogStore.add("Offline wake-word model ready")
+                Toast.makeText(this@MainActivity, "Wake word enabled! Say \"${prefs.wakeWordPhrase}\"", Toast.LENGTH_LONG).show()
+            }.onFailure { err ->
+                prefs.wakeWordEnabled = false
+                switchWakeWord.isChecked = false
+                val msg = err.message ?: "Model download failed."
+                tvWakeStatus.text = "❌ $msg"
+                AgentLogStore.add("Wake model download failed: $msg")
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun notifyWakeWordService() {
+        if (!FloatingOverlayService.isRunning) return
+        val intent = Intent(this, FloatingOverlayService::class.java).apply {
+            action = FloatingOverlayService.ACTION_REFRESH_WAKE_WORD
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun openDefaultAssistantSettings() {
         val intents = listOf(
             Intent(Settings.ACTION_VOICE_INPUT_SETTINGS),
@@ -139,6 +209,11 @@ class MainActivity : AppCompatActivity() {
         switchTtsReply = findViewById(R.id.switchTtsReply)
         switchAutoListen = findViewById(R.id.switchAutoListen)
         btnDefaultAssistant = findViewById(R.id.btnDefaultAssistant)
+        switchWakeWord = findViewById(R.id.switchWakeWord)
+        etWakePhrase = findViewById(R.id.etWakePhrase)
+        btnSaveWakePhrase = findViewById(R.id.btnSaveWakePhrase)
+        progressWakeModel = findViewById(R.id.progressWakeModel)
+        tvWakeStatus = findViewById(R.id.tvWakeStatus)
         btnAccessibility = findViewById(R.id.btnAccessibility)
         btnOverlay = findViewById(R.id.btnOverlay)
         btnMicPermission = findViewById(R.id.btnMicPermission)
@@ -161,6 +236,9 @@ class MainActivity : AppCompatActivity() {
         switchGeminiVoice.isChecked = prefs.voiceMode == PrefsManager.VOICE_MODE_GEMINI_AUDIO
         switchTtsReply.isChecked = prefs.ttsEnabled
         switchAutoListen.isChecked = prefs.autoListenOnOpen
+        switchWakeWord.isChecked = prefs.wakeWordEnabled
+        etWakePhrase.setText(prefs.wakeWordPhrase)
+        updateWakeStatusText()
     }
 
     private fun setupListeners() {
@@ -246,6 +324,36 @@ class MainActivity : AppCompatActivity() {
 
         btnDefaultAssistant.setOnClickListener {
             openDefaultAssistantSettings()
+        }
+
+        switchWakeWord.setOnCheckedChangeListener { _, isChecked ->
+            if (!isChecked) {
+                prefs.wakeWordEnabled = false
+                updateWakeStatusText()
+                notifyWakeWordService()
+                return@setOnCheckedChangeListener
+            }
+
+            if (WakeWordModelStore.isModelReady(this)) {
+                prefs.wakeWordEnabled = true
+                updateWakeStatusText()
+                notifyWakeWordService()
+            } else {
+                downloadWakeModelAndEnable()
+            }
+        }
+
+        btnSaveWakePhrase.setOnClickListener {
+            val phrase = etWakePhrase.text.toString().trim().lowercase()
+            if (phrase.isNotEmpty()) {
+                prefs.wakeWordPhrase = phrase
+                etWakePhrase.setText(prefs.wakeWordPhrase)
+                Toast.makeText(this, "Wake phrase saved: \"${prefs.wakeWordPhrase}\"", Toast.LENGTH_SHORT).show()
+                updateWakeStatusText()
+                if (prefs.wakeWordEnabled) {
+                    notifyWakeWordService()
+                }
+            }
         }
 
         btnAccessibility.setOnClickListener {

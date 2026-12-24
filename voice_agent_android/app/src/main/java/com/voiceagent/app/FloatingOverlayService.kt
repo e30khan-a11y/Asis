@@ -52,6 +52,7 @@ class FloatingOverlayService : Service() {
 
     private var audioRecorder: AudioVoiceRecorder? = null
     private var speechManager: SpeechManager? = null
+    private var wakeWordManager: WakeWordManager? = null
     private var agentBrain: AgentBrain? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -67,6 +68,7 @@ class FloatingOverlayService : Service() {
         private const val NOTIFICATION_ID = 1001
         const val ACTION_RUN_TEXT_COMMAND = "com.voiceagent.app.RUN_TEXT_COMMAND"
         const val ACTION_TRIGGER_LISTEN = "com.voiceagent.app.TRIGGER_LISTEN"
+        const val ACTION_REFRESH_WAKE_WORD = "com.voiceagent.app.REFRESH_WAKE_WORD"
         const val EXTRA_COMMAND_TEXT = "command_text"
 
         @Volatile
@@ -86,6 +88,7 @@ class FloatingOverlayService : Service() {
         initTts()
         setupBrainAndVoice()
         createFloatingWidget()
+        resumeWakeWordIfEnabled()
         AgentLogStore.add("Floating assistant started")
     }
 
@@ -94,6 +97,7 @@ class FloatingOverlayService : Service() {
             ACTION_RUN_TEXT_COMMAND -> {
                 val cmd = intent.getStringExtra(EXTRA_COMMAND_TEXT)?.trim().orEmpty()
                 if (cmd.isNotEmpty()) {
+                    wakeWordManager?.pause()
                     setMicVisualState(MicState.WORKING)
                     showStatusPill("Running: $cmd", autoHideMs = 0)
                     agentBrain?.executeGoal(cmd)
@@ -110,6 +114,16 @@ class FloatingOverlayService : Service() {
                         onMicClicked()
                     }
                 }, 180L)
+            }
+            ACTION_REFRESH_WAKE_WORD -> {
+                if (prefs.wakeWordEnabled && WakeWordModelStore.isModelReady(this)) {
+                    wakeWordManager?.pause()
+                    resumeWakeWordIfEnabled()
+                    showStatusPill("Wake word ON: \"${prefs.wakeWordPhrase}\"", autoHideMs = 3000)
+                } else {
+                    wakeWordManager?.release()
+                    showStatusPill("Wake word OFF", autoHideMs = 2000)
+                }
             }
         }
         return START_STICKY
@@ -203,11 +217,17 @@ class FloatingOverlayService : Service() {
                     statusText.startsWith("Error:") -> {
                         setMicVisualState(MicState.ERROR)
                         showStatusPill(statusText, autoHideMs = 6000)
-                        mainHandler.postDelayed({ setMicVisualState(MicState.IDLE) }, 3500)
+                        mainHandler.postDelayed({
+                            setMicVisualState(MicState.IDLE)
+                            resumeWakeWordIfEnabled()
+                        }, 3000)
                     }
                     statusText.startsWith("Done:") || statusText == "Stopped" -> {
                         showStatusPill(statusText, autoHideMs = 4500)
-                        mainHandler.postDelayed({ setMicVisualState(MicState.IDLE) }, 1200)
+                        mainHandler.postDelayed({
+                            setMicVisualState(MicState.IDLE)
+                            resumeWakeWordIfEnabled()
+                        }, 1200)
                     }
                     else -> {
                         setMicVisualState(MicState.WORKING)
@@ -255,7 +275,10 @@ class FloatingOverlayService : Service() {
                         mainHandler.post {
                             setMicVisualState(MicState.ERROR)
                             showStatusPill(msg, autoHideMs = 5500)
-                            mainHandler.postDelayed({ setMicVisualState(MicState.IDLE) }, 3000)
+                            mainHandler.postDelayed({
+                                setMicVisualState(MicState.IDLE)
+                                resumeWakeWordIfEnabled()
+                            }, 2500)
                         }
                     }
                 }
@@ -265,7 +288,10 @@ class FloatingOverlayService : Service() {
                 mainHandler.post {
                     setMicVisualState(MicState.ERROR)
                     showStatusPill(errMsg, autoHideMs = 4500)
-                    mainHandler.postDelayed({ setMicVisualState(MicState.IDLE) }, 2500)
+                    mainHandler.postDelayed({
+                        setMicVisualState(MicState.IDLE)
+                        resumeWakeWordIfEnabled()
+                    }, 2200)
                 }
             }
         )
@@ -285,13 +311,43 @@ class FloatingOverlayService : Service() {
                 AgentLogStore.add("Speech: $errMsg")
                 setMicVisualState(MicState.ERROR)
                 showStatusPill(errMsg, autoHideMs = 4500)
-                mainHandler.postDelayed({ setMicVisualState(MicState.IDLE) }, 2500)
+                mainHandler.postDelayed({
+                    setMicVisualState(MicState.IDLE)
+                    resumeWakeWordIfEnabled()
+                }, 2200)
             },
             onReady = {
                 setMicVisualState(MicState.LISTENING)
                 showStatusPill("Listening...", autoHideMs = 0)
             }
         )
+
+        wakeWordManager = WakeWordManager(
+            context = this,
+            onWakeDetected = {
+                mainHandler.post {
+                    AgentLogStore.add("Wake word heard! Listening for command...")
+                    micButton?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    onMicClicked()
+                }
+            },
+            onError = { msg ->
+                AgentLogStore.add("Wake word: $msg")
+                mainHandler.post {
+                    showStatusPill(msg, autoHideMs = 4000)
+                }
+            }
+        )
+    }
+
+    private fun resumeWakeWordIfEnabled() {
+        if (!isRunning || !prefs.wakeWordEnabled) return
+        if (!WakeWordModelStore.isModelReady(this)) return
+        if (agentBrain?.isRunning() == true ||
+            audioRecorder?.isActive() == true ||
+            speechManager?.isActive() == true
+        ) return
+        wakeWordManager?.start(prefs.wakeWordPhrase)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -459,7 +515,8 @@ class FloatingOverlayService : Service() {
             return
         }
 
-        // 4. Start listening using selected voice engine
+        // 4. Pause wake word so command recorder has exclusive mic access, then listen
+        wakeWordManager?.pause()
         setMicVisualState(MicState.LISTENING)
         if (prefs.voiceMode == PrefsManager.VOICE_MODE_ANDROID_SPEECH) {
             mainHandler.post {
@@ -518,6 +575,7 @@ class FloatingOverlayService : Service() {
         hidePillRunnable?.let { mainHandler.removeCallbacks(it) }
         audioRecorder?.cancel()
         speechManager?.stopListening()
+        wakeWordManager?.release()
         agentBrain?.cancelCurrentTask()
         serviceScope.cancel()
         try {
