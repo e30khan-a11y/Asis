@@ -108,7 +108,6 @@ class MainActivity : AppCompatActivity() {
         }
         if (!didAutoCheckUpdate) {
             didAutoCheckUpdate = true
-            checkAppUpdate(manual = false)
             if (prefs.autoListenOnOpen && hasAllPermissions() && prefs.apiKey.isNotBlank()) {
                 val trigger = Intent(this, FloatingOverlayService::class.java).apply {
                     action = FloatingOverlayService.ACTION_TRIGGER_LISTEN
@@ -442,7 +441,67 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnCheckUpdate.setOnClickListener {
-            checkAppUpdate(manual = true)
+            loadSavedSettings()
+            updatePermissionStatus()
+            Toast.makeText(this, "Refreshed ✓", Toast.LENGTH_SHORT).show()
+        }
+
+        val etVaUserEmail = findViewById<EditText>(R.id.etVaUserEmail)
+        val btnVaSignIn = findViewById<Button>(R.id.btnVaSignIn)
+        val tvVaPlanStatus = findViewById<TextView>(R.id.tvVaPlanStatus)
+        val btnVaSubscribe = findViewById<Button>(R.id.btnVaSubscribe)
+        val etVaPromoCode = findViewById<EditText>(R.id.etVaPromoCode)
+        val btnVaRedeem = findViewById<Button>(R.id.btnVaRedeem)
+
+        fun syncVaAccountUI() {
+            etVaUserEmail?.setText(prefs.userEmail)
+            if (prefs.vipUnlocked) {
+                tvVaPlanStatus?.text = "👑 VIP Unlimited Active — All Pro features unlocked!"
+                btnVaSubscribe?.text = "👑 Pro Plan Active"
+            } else {
+                val acct = if (prefs.userEmail.isNotBlank()) " (${prefs.userEmail})" else ""
+                tvVaPlanStatus?.text = "🎁 1 Month Free Trial • Then $10/year (BYOK Free Gemini API)$acct"
+                btnVaSubscribe?.text = "Start 1-Month Free Trial ($10/year)"
+            }
+        }
+        syncVaAccountUI()
+
+        btnVaSignIn?.setOnClickListener {
+            val email = etVaUserEmail?.text?.toString()?.trim().orEmpty()
+            if (email.contains("@")) {
+                prefs.userEmail = email
+                syncVaAccountUI()
+                Toast.makeText(this, "Signed in with $email", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Enter a valid Google email address.", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        btnVaSubscribe?.setOnClickListener {
+            if (prefs.vipUnlocked) {
+                Toast.makeText(this, "AuraVoiceAssist Pro is already active!", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "1-Month Free Trial ($10/yr) via Google Play Billing — or enter promo code below.", Toast.LENGTH_LONG).show()
+            }
+        }
+
+        btnVaRedeem?.setOnClickListener {
+            val code = etVaPromoCode?.text?.toString()?.trim()?.lowercase().orEmpty()
+            when (code) {
+                "ehsunny" -> {
+                    prefs.vipUnlocked = true
+                    etVaPromoCode?.setText("")
+                    syncVaAccountUI()
+                    Toast.makeText(this, "👑 VIP Unlimited unlocked!", Toast.LENGTH_SHORT).show()
+                }
+                "nosub" -> {
+                    prefs.vipUnlocked = false
+                    etVaPromoCode?.setText("")
+                    syncVaAccountUI()
+                    Toast.makeText(this, "🔒 Subscription closed (Preview Mode).", Toast.LENGTH_SHORT).show()
+                }
+                else -> Toast.makeText(this, "Invalid access code.", Toast.LENGTH_SHORT).show()
+            }
         }
 
         btnClearLog.setOnClickListener {

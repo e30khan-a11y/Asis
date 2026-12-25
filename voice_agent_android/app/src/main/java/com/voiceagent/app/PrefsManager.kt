@@ -48,6 +48,14 @@ class PrefsManager(context: Context) {
             .ifBlank { DEFAULT_WAKE_PHRASE }
         set(value) = prefs.edit().putString("wake_word_phrase", value.trim().lowercase()).apply()
 
+    var userEmail: String
+        get() = prefs.getString("user_email", "")?.trim() ?: ""
+        set(value) = prefs.edit().putString("user_email", value.trim()).apply()
+
+    var vipUnlocked: Boolean
+        get() = prefs.getBoolean("vip_unlocked", false)
+        set(value) = prefs.edit().putBoolean("vip_unlocked", value).apply()
+
     companion object {
         const val DEFAULT_MODEL = "gemini-flash-latest"
         const val DEFAULT_WAKE_PHRASE = "hey aura"
