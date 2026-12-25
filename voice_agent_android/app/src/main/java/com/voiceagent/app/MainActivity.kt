@@ -58,6 +58,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnClearLog: Button
 
     private var didAutoCheckUpdate = false
+    private var lastBackPressMs = 0L
 
     private val micPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -84,6 +85,18 @@ class MainActivity : AppCompatActivity() {
         setupListeners()
         observeLogs()
         requestPostNotificationsIfNeeded()
+
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressMs <= 2000L) {
+                    finishAndRemoveTask()
+                } else {
+                    lastBackPressMs = now
+                    Toast.makeText(this@MainActivity, "Press Back again to exit", Toast.LENGTH_SHORT).show()
+                }
+            }
+        })
     }
 
     override fun onResume() {
