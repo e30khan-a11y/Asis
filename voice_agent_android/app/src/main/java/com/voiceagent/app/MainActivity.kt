@@ -59,6 +59,8 @@ class MainActivity : AppCompatActivity() {
 
     private var didAutoCheckUpdate = false
     private var lastBackPressMs = 0L
+    private var billingManager: com.voiceagent.app.billing.PlayBillingManager? = null
+    private var onBillingUpdated: (() -> Unit)? = null
     private var onGoogleAccountPicked: ((String) -> Unit)? = null
 
     private val googleAccountPickerLauncher = registerForActivityResult(
@@ -111,6 +113,11 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         })
+    }
+
+    override fun onDestroy() {
+        billingManager?.endConnection()
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -478,7 +485,20 @@ class MainActivity : AppCompatActivity() {
             }
         }
         onGoogleAccountPicked = { syncVaAccountUI() }
+        onBillingUpdated = { syncVaAccountUI() }
         syncVaAccountUI()
+
+        billingManager = com.voiceagent.app.billing.PlayBillingManager(this) { isSub, msg ->
+            runOnUiThread {
+                if (isSub) {
+                    prefs.vipUnlocked = true
+                    onBillingUpdated?.invoke()
+                }
+                if (!msg.isNullOrBlank()) {
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }.also { it.connect() }
 
         btnVaSignIn?.setOnClickListener {
             try {
@@ -501,7 +521,7 @@ class MainActivity : AppCompatActivity() {
             if (prefs.vipUnlocked) {
                 Toast.makeText(this, "Aura VoiceAgent Pro is already active!", Toast.LENGTH_SHORT).show()
             } else {
-                Toast.makeText(this, "1-Month Free Trial ($10/yr) via Google Play Billing — or enter promo code below.", Toast.LENGTH_LONG).show()
+                billingManager?.launchSubscription(this)
             }
         }
 
