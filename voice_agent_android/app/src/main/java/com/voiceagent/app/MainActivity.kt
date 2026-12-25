@@ -189,7 +189,7 @@ class MainActivity : AppCompatActivity() {
                 startActivity(i)
                 Toast.makeText(
                     this,
-                    "Select 'Voice Agent AI' as your Default Digital Assistant app",
+                    "Select 'AuraVoiceAssist' as your Default Digital Assistant app",
                     Toast.LENGTH_LONG
                 ).show()
                 return
@@ -227,7 +227,14 @@ class MainActivity : AppCompatActivity() {
         tvActivityLog = findViewById(R.id.tvActivityLog)
         btnClearLog = findViewById(R.id.btnClearLog)
 
-        tvVersion.text = "v${currentVersionName()} • Hands-Free Android Control"
+        tvVersion.text = "v${currentVersionName()} • Hands-Free AI Voice Control"
+        findViewById<Button>(R.id.btnGetFreeKey)?.setOnClickListener {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")))
+            } catch (_: Exception) {
+                Toast.makeText(this, "Visit aistudio.google.com/apikey to get a free key", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun loadSavedSettings() {
@@ -358,7 +365,7 @@ class MainActivity : AppCompatActivity() {
 
         btnAccessibility.setOnClickListener {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            Toast.makeText(this, "Find 'Voice Agent AI' under Installed Apps and turn it ON", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Find 'AuraVoiceAssist' under Installed Apps and turn it ON", Toast.LENGTH_LONG).show()
         }
 
         btnOverlay.setOnClickListener {
@@ -587,7 +594,7 @@ class MainActivity : AppCompatActivity() {
                             InstallOutcome.INSTALLER_LAUNCHED ->
                                 "Update downloaded! Tap Install on screen."
                             InstallOutcome.NEED_INSTALL_PERMISSION ->
-                                "Allow 'Install unknown apps' for Voice Agent AI, then return here."
+                                "Allow 'Install unknown apps' for AuraVoiceAssist, then return here."
                         }
                     }.onFailure { err ->
                         tvUpdateStatus.text = err.message ?: "Download failed."

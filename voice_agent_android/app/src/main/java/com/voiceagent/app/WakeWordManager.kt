@@ -36,6 +36,10 @@ object WakeWordMatcher {
             entries.add("ok agent")
             entries.add("hi agent")
             entries.add("hey a gent")
+        } else if (phrase == "hey aura") {
+            entries.add("ok aura")
+            entries.add("hi aura")
+            entries.add("hey ora")
         }
         entries.add("[unk]")
         return JSONArray(entries.toList()).toString()
@@ -61,6 +65,11 @@ object WakeWordMatcher {
             return normText.contains("ok agent") ||
                 normText.contains("hi agent") ||
                 normText.contains("hey a gent")
+        }
+        if (normPhrase == "hey aura") {
+            return normText.contains("ok aura") ||
+                normText.contains("hi aura") ||
+                normText.contains("hey ora")
         }
         return false
     }

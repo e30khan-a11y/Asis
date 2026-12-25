@@ -175,7 +175,7 @@ class FloatingOverlayService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Voice Agent Floating Service",
+                "AuraVoiceAssist Floating Service",
                 NotificationManager.IMPORTANCE_LOW
             )
             val manager = getSystemService(NotificationManager::class.java)
@@ -193,7 +193,7 @@ class FloatingOverlayService : Service() {
         val contentIntent = PendingIntent.getActivity(this, 0, openAppIntent, piFlags)
 
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Voice Agent AI Active")
+            .setContentTitle("AuraVoiceAssist Active")
             .setContentText("Tap the floating mic to give a voice command")
             .setSmallIcon(R.drawable.ic_mic)
             .setContentIntent(contentIntent)

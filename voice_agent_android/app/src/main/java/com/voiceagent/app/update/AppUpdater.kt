@@ -63,7 +63,7 @@ object AppUpdater {
                 val req = Request.Builder()
                     .url(LATEST_RELEASE_API)
                     .header("Accept", "application/vnd.github+json")
-                    .header("User-Agent", "VoiceAgent-Updater")
+                    .header("User-Agent", "AuraVoiceAssist-Updater")
                     .get()
                     .build()
 
@@ -137,7 +137,7 @@ object AppUpdater {
             dir.listFiles()?.forEach { old ->
                 if (old.name.endsWith(".apk")) old.delete()
             }
-            val apkFile = File(dir, "VoiceAgent-v${info.versionName}.apk")
+            val apkFile = File(dir, "AuraVoiceAssist-v${info.versionName}.apk")
 
             client.newCall(req).execute().use { response ->
                 if (!response.isSuccessful) {

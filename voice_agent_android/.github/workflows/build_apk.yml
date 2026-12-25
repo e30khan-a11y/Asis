@@ -1,4 +1,4 @@
-name: Build VoiceAgent APK
+name: Build AuraVoiceAssist APK & Play Store AAB
 
 on:
   push:
@@ -39,31 +39,34 @@ jobs:
           echo "Warning: KEYSTORE_BASE64 not set; falling back to ephemeral debug key."
         fi
 
-    - name: Run Unit Tests & Build Signed APK
+    - name: Run Unit Tests & Build Signed APK + Play Store AAB
       env:
         KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-      run: gradle testDebugUnitTest assembleDebug
+      run: gradle testDebugUnitTest assembleDebug bundleRelease
 
     - name: Extract App Version
       id: app_ver
       run: |
         VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
         echo "version=$VER" >> "$GITHUB_OUTPUT"
-        cp app/build/outputs/apk/debug/app-debug.apk "VoiceAgent-v${VER}.apk"
+        cp app/build/outputs/apk/debug/app-debug.apk "AuraVoiceAssist-v${VER}.apk"
+        cp app/build/outputs/bundle/release/app-release.aab "AuraVoiceAssist-v${VER}.aab"
 
-    - name: Upload APK Artifact
+    - name: Upload APK & Play Store AAB Artifacts
       uses: actions/upload-artifact@v4
       with:
-        name: VoiceAgent-Signed-APK
-        path: VoiceAgent-v*.apk
+        name: AuraVoiceAssist-Release-Files
+        path: |
+          AuraVoiceAssist-v*.apk
+          AuraVoiceAssist-v*.aab
 
     - name: Publish GitHub Release
       uses: softprops/action-gh-release@v2
       with:
         tag_name: v${{ steps.app_ver.outputs.version }}
-        name: Voice Agent AI v${{ steps.app_ver.outputs.version }}
-        body: "Signed with permanent Voice Agent keystore. All future updates install smoothly right inside the app without package conflict errors."
-        files: VoiceAgent-v${{ steps.app_ver.outputs.version }}.apk
+        name: AuraVoiceAssist v${{ steps.app_ver.outputs.version }}
+        body: "AuraVoiceAssist (formerly Voice Agent AI) — Hands-Free AI Voice Control. Signed with permanent keystore + Play Store AAB ready."
+        files: AuraVoiceAssist-v${{ steps.app_ver.outputs.version }}.apk
         make_latest: "true"

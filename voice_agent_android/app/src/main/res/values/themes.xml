@@ -1,9 +1,9 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <style name="Theme.VoiceAgent" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <item name="colorPrimary">#4285F4</item>
-        <item name="colorPrimaryVariant">#3367D6</item>
+        <item name="colorPrimary">#6366F1</item>
+        <item name="colorPrimaryVariant">#4F46E5</item>
         <item name="colorOnPrimary">#FFFFFF</item>
-        <item name="android:statusBarColor">#121212</item>
+        <item name="android:statusBarColor">#0B0F1A</item>
     </style>
 
     <style name="Theme.VoiceAgent.Transparent" parent="Theme.AppCompat.NoActionBar">

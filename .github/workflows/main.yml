@@ -1,4 +1,4 @@
-name: Build VoiceAgent APK
+name: Build AuraVoiceAssist APK & Play Store AAB
 
 on:
   push:
@@ -42,13 +42,13 @@ jobs:
           exit 1
         fi
 
-    - name: Run Unit Tests & Build Signed APK
+    - name: Run Unit Tests & Build Signed APK + Play Store AAB
       working-directory: voice_agent_android
       env:
         KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-      run: gradle testDebugUnitTest assembleDebug
+      run: gradle testDebugUnitTest assembleDebug bundleRelease
 
     - name: Extract App Version & Verify Signature
       id: app_ver
@@ -56,20 +56,23 @@ jobs:
       run: |
         VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
         echo "version=$VER" >> "$GITHUB_OUTPUT"
-        cp app/build/outputs/apk/debug/app-debug.apk "../VoiceAgent-v${VER}.apk"
-        keytool -printcert -jarfile "../VoiceAgent-v${VER}.apk" | head -n 8
+        cp app/build/outputs/apk/debug/app-debug.apk "../AuraVoiceAssist-v${VER}.apk"
+        cp app/build/outputs/bundle/release/app-release.aab "../AuraVoiceAssist-v${VER}.aab"
+        keytool -printcert -jarfile "../AuraVoiceAssist-v${VER}.apk" | head -n 8
 
-    - name: Upload APK Artifact
+    - name: Upload APK & Play Store AAB Artifacts
       uses: actions/upload-artifact@v4
       with:
-        name: VoiceAgent-v${{ steps.app_ver.outputs.version }}-APK
-        path: VoiceAgent-v${{ steps.app_ver.outputs.version }}.apk
+        name: AuraVoiceAssist-v${{ steps.app_ver.outputs.version }}-Release
+        path: |
+          AuraVoiceAssist-v${{ steps.app_ver.outputs.version }}.apk
+          AuraVoiceAssist-v${{ steps.app_ver.outputs.version }}.aab
 
     - name: Publish GitHub Release
       uses: softprops/action-gh-release@v2
       with:
         tag_name: v${{ steps.app_ver.outputs.version }}
-        name: Voice Agent AI v${{ steps.app_ver.outputs.version }}
-        body: "v${{ steps.app_ver.outputs.version }} - Fixed Accessibility (removed Touch Exploration lock), upgraded to Gemini Direct Voice + auto-discovering active Gemini Flash model, live floating status pill, and permanent signing key for error-free in-app updates!"
-        files: VoiceAgent-v${{ steps.app_ver.outputs.version }}.apk
+        name: AuraVoiceAssist v${{ steps.app_ver.outputs.version }}
+        body: "AuraVoiceAssist v${{ steps.app_ver.outputs.version }} (formerly Voice Agent AI) — Modern Aura dark card UI, sticky launch bar, Free Gemini API Key shortcut, offline Hey Aura / Hey Agent wake word, permanent signing key & Play Store AAB ready!"
+        files: AuraVoiceAssist-v${{ steps.app_ver.outputs.version }}.apk
         make_latest: "true"

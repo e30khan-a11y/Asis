@@ -37,7 +37,7 @@ class VoiceCommandActivity : AppCompatActivity() {
                 !hasOverlay -> "Grant Overlay permission first"
                 else -> "Grant Microphone permission first"
             }
-            Toast.makeText(this, "Voice Agent AI: $missing", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "AuraVoiceAssist: $missing", Toast.LENGTH_LONG).show()
             startActivity(
                 Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)

@@ -50,7 +50,7 @@ class PrefsManager(context: Context) {
 
     companion object {
         const val DEFAULT_MODEL = "gemini-flash-latest"
-        const val DEFAULT_WAKE_PHRASE = "hey agent"
+        const val DEFAULT_WAKE_PHRASE = "hey aura"
         const val VOICE_MODE_GEMINI_AUDIO = "gemini_audio"
         const val VOICE_MODE_ANDROID_SPEECH = "android_speech"
     }
