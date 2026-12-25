@@ -1,7 +1,7 @@
 <resources>
-    <string name="app_name">AuraVoiceAssist</string>
-    <string name="accessibility_service_desc">AuraVoiceAssist uses Android Accessibility to inspect screen elements, tap buttons, and type text on your behalf for hands-free voice control.</string>
-    <string name="tile_label">AuraVoiceAssist</string>
+    <string name="app_name">Aura VoiceAgent</string>
+    <string name="accessibility_service_desc">Aura VoiceAgent uses Android Accessibility to inspect screen elements, tap buttons, and type text on your behalf for hands-free voice control.</string>
+    <string name="tile_label">Aura VoiceAgent</string>
     <string name="shortcut_listen_short">Listen Now</string>
-    <string name="shortcut_listen_long">Start AuraVoiceAssist</string>
+    <string name="shortcut_listen_long">Start Aura VoiceAgent</string>
 </resources>

@@ -1,4 +1,4 @@
-name: Build AuraVoiceAssist APK & Play Store AAB
+name: Build Aura VoiceAgent APK & Play Store AAB
 
 on:
   push:
@@ -56,23 +56,23 @@ jobs:
       run: |
         VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
         echo "version=$VER" >> "$GITHUB_OUTPUT"
-        cp app/build/outputs/apk/debug/app-debug.apk "../AuraVoiceAssist-v${VER}.apk"
-        cp app/build/outputs/bundle/release/app-release.aab "../AuraVoiceAssist-v${VER}.aab"
-        keytool -printcert -jarfile "../AuraVoiceAssist-v${VER}.apk" | head -n 8
+        cp app/build/outputs/apk/debug/app-debug.apk "../AuraVoiceAgent-v${VER}.apk"
+        cp app/build/outputs/bundle/release/app-release.aab "../AuraVoiceAgent-v${VER}.aab"
+        keytool -printcert -jarfile "../AuraVoiceAgent-v${VER}.apk" | head -n 8
 
     - name: Upload APK & Play Store AAB Artifacts
       uses: actions/upload-artifact@v4
       with:
-        name: AuraVoiceAssist-v${{ steps.app_ver.outputs.version }}-Release
+        name: AuraVoiceAgent-v${{ steps.app_ver.outputs.version }}-Release
         path: |
-          AuraVoiceAssist-v${{ steps.app_ver.outputs.version }}.apk
-          AuraVoiceAssist-v${{ steps.app_ver.outputs.version }}.aab
+          AuraVoiceAgent-v${{ steps.app_ver.outputs.version }}.apk
+          AuraVoiceAgent-v${{ steps.app_ver.outputs.version }}.aab
 
     - name: Publish GitHub Release
       uses: softprops/action-gh-release@v2
       with:
         tag_name: v${{ steps.app_ver.outputs.version }}
-        name: AuraVoiceAssist v${{ steps.app_ver.outputs.version }}
-        body: "AuraVoiceAssist v${{ steps.app_ver.outputs.version }} (formerly Voice Agent AI) — Modern Aura dark card UI, sticky launch bar, Free Gemini API Key shortcut, offline Hey Aura / Hey Agent wake word, permanent signing key & Play Store AAB ready!"
-        files: AuraVoiceAssist-v${{ steps.app_ver.outputs.version }}.apk
+        name: Aura VoiceAgent v${{ steps.app_ver.outputs.version }}
+        body: "Aura VoiceAgent v${{ steps.app_ver.outputs.version }} — New Black + Green/Red Robot icon, Google Gmail Picker, 1-Mo Free $10/yr plan & in-app updater."
+        files: AuraVoiceAgent-v${{ steps.app_ver.outputs.version }}.apk
         make_latest: "true"

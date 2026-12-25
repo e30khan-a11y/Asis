@@ -21,8 +21,8 @@ android {
         applicationId = "com.voiceagent.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 13
-        versionName = "3.4.4"
+        versionCode = 14
+        versionName = "3.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

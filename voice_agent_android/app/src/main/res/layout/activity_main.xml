@@ -45,7 +45,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="AuraVoiceAssist"
+                        android:text="Aura VoiceAgent"
                         android:textColor="#F8FAFC"
                         android:textSize="22sp"
                         android:textStyle="bold" />
@@ -63,7 +63,7 @@
                     android:id="@+id/btnCheckUpdate"
                     android:layout_width="wrap_content"
                     android:layout_height="38dp"
-                    android:text="↻ Refresh"
+                    android:text="Update"
                     android:textAllCaps="false"
                     android:textSize="11sp"
                     android:backgroundTint="#1E293B"
@@ -426,8 +426,10 @@
                     android:id="@+id/tvUpdateStatus"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:visibility="gone"
-                    android:text="" />
+                    android:text="Aura VoiceAgent • Tap Update above for latest version."
+                    android:textColor="#94A3B8"
+                    android:textSize="11.5sp"
+                    android:layout_marginBottom="10dp" />
 
                 <LinearLayout
                     android:layout_width="match_parent"
