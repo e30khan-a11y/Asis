@@ -24,9 +24,9 @@
 
     <application
         android:allowBackup="true"
-        android:icon="@drawable/ic_voiceagent_logo"
+        android:icon="@drawable/ic_aura_voiceassist"
         android:label="@string/app_name"
-        android:roundIcon="@drawable/ic_voiceagent_logo"
+        android:roundIcon="@drawable/ic_aura_voiceassist"
         android:supportsRtl="true"
         android:theme="@style/Theme.VoiceAgent"
         android:usesCleartextTraffic="false">
