@@ -59,6 +59,20 @@ class MainActivity : AppCompatActivity() {
 
     private var didAutoCheckUpdate = false
     private var lastBackPressMs = 0L
+    private var onGoogleAccountPicked: ((String) -> Unit)? = null
+
+    private val googleAccountPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == RESULT_OK) {
+            val email = res.data?.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME)?.trim().orEmpty()
+            if (email.isNotEmpty()) {
+                prefs.userEmail = email
+                onGoogleAccountPicked?.invoke(email)
+                Toast.makeText(this, "Signed in with $email", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     private val micPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -446,35 +460,43 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Refreshed ✓", Toast.LENGTH_SHORT).show()
         }
 
-        val etVaUserEmail = findViewById<EditText>(R.id.etVaUserEmail)
         val btnVaSignIn = findViewById<Button>(R.id.btnVaSignIn)
+        val btnVaSignOut = findViewById<Button>(R.id.btnVaSignOut)
         val tvVaPlanStatus = findViewById<TextView>(R.id.tvVaPlanStatus)
         val btnVaSubscribe = findViewById<Button>(R.id.btnVaSubscribe)
         val etVaPromoCode = findViewById<EditText>(R.id.etVaPromoCode)
         val btnVaRedeem = findViewById<Button>(R.id.btnVaRedeem)
 
         fun syncVaAccountUI() {
-            etVaUserEmail?.setText(prefs.userEmail)
+            val hasEmail = prefs.userEmail.isNotBlank()
+            btnVaSignIn?.text = if (hasEmail) "Google: ${prefs.userEmail}" else "Continue with Google (Gmail)"
+            btnVaSignOut?.visibility = if (hasEmail) View.VISIBLE else View.GONE
             if (prefs.vipUnlocked) {
                 tvVaPlanStatus?.text = "👑 VIP Unlimited Active — All Pro features unlocked!"
                 btnVaSubscribe?.text = "👑 Pro Plan Active"
             } else {
-                val acct = if (prefs.userEmail.isNotBlank()) " (${prefs.userEmail})" else ""
-                tvVaPlanStatus?.text = "🎁 1 Month Free Trial • Then $10/year (BYOK Free Gemini API)$acct"
+                tvVaPlanStatus?.text = "🎁 1 Month Free Trial • Then $10/year (BYOK Free Gemini API)"
                 btnVaSubscribe?.text = "Start 1-Month Free Trial ($10/year)"
             }
         }
+        onGoogleAccountPicked = { syncVaAccountUI() }
         syncVaAccountUI()
 
         btnVaSignIn?.setOnClickListener {
-            val email = etVaUserEmail?.text?.toString()?.trim().orEmpty()
-            if (email.contains("@")) {
-                prefs.userEmail = email
-                syncVaAccountUI()
-                Toast.makeText(this, "Signed in with $email", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(this, "Enter a valid Google email address.", Toast.LENGTH_SHORT).show()
+            try {
+                val intent = android.accounts.AccountManager.newChooseAccountIntent(
+                    null, null, arrayOf("com.google"), null, null, null, null
+                )
+                googleAccountPickerLauncher.launch(intent)
+            } catch (_: Exception) {
+                Toast.makeText(this, "No Google account picker available on this device.", Toast.LENGTH_LONG).show()
             }
+        }
+
+        btnVaSignOut?.setOnClickListener {
+            prefs.userEmail = ""
+            syncVaAccountUI()
+            Toast.makeText(this, "Signed out.", Toast.LENGTH_SHORT).show()
         }
 
         btnVaSubscribe?.setOnClickListener {

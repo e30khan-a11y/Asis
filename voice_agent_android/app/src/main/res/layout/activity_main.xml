@@ -501,30 +501,29 @@
                     android:orientation="horizontal"
                     android:layout_marginTop="10dp">
 
-                    <EditText
-                        android:id="@+id/etVaUserEmail"
-                        android:layout_width="0dp"
-                        android:layout_height="44dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_input"
-                        android:textColor="#F8FAFC"
-                        android:hint="Google account email (you@gmail.com)"
-                        android:textColorHint="#64748B"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
-                        android:inputType="textEmailAddress"
-                        android:textSize="13sp" />
-
                     <Button
                         android:id="@+id/btnVaSignIn"
+                        android:layout_width="0dp"
+                        android:layout_height="46dp"
+                        android:layout_weight="1"
+                        android:text="Continue with Google (Gmail)"
+                        android:textAllCaps="false"
+                        android:textSize="13sp"
+                        android:textStyle="bold"
+                        android:backgroundTint="#FFFFFF"
+                        android:textColor="#0F172A" />
+
+                    <Button
+                        android:id="@+id/btnVaSignOut"
                         android:layout_width="wrap_content"
-                        android:layout_height="44dp"
+                        android:layout_height="46dp"
                         android:layout_marginStart="8dp"
-                        android:text="Google Sign In"
+                        android:text="Sign Out"
                         android:textAllCaps="false"
                         android:textSize="12sp"
-                        android:backgroundTint="#2563EB"
-                        android:textColor="#FFFFFF" />
+                        android:backgroundTint="#1E293B"
+                        android:textColor="#F87171"
+                        android:visibility="gone" />
                 </LinearLayout>
 
                 <Button
